@@ -11,7 +11,7 @@ Squelette prêt ; le développement suit les cartes de `tasks/` (voir tasks/INDE
 ## Démarrer
 1. `Copy-Item bd.example.toml bd.toml` puis régler `paths.roms_dir` (docs/ROMS.md).
 2. `powershell scripts/gate.ps1` (Python 3 requis).
-3. Cartes dans Hermes : `powershell scripts/kanban_import.ps1`, puis débloquer T000.
+3. Cartes dans Hermes : `powershell scripts/kanban_import.ps1` (chaque carte épinglée sur le modèle local `Qwen4-35B-A3B`, fournisseur `custom:local-(127.0.0.1:8080)` ; `-Model ""` pour garder celui du profil), puis débloquer T000.
 
 ## Licence
 Voir LICENSE. `ref/mame/` : extraits de MAME sous licence BSD-3-Clause (en-têtes conservés). `ref/ymfm/` : ymfm (BSD-3-Clause).

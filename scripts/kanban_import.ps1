@@ -1,6 +1,7 @@
 ﻿# Importe tasks/board.json dans Hermes Kanban (board "baddudes", profil rust-dev).
 # Chaîne linéaire : chaque carte a pour parent(s) ses dépendances. Idempotent (clé pucearcade-baddudes-<id>).
-param([string]$Root = "H:\__Emulator__\PuceArcade_Bad_Dudes", [string]$Assignee = "rust-dev", [string]$BoardSlug = "baddudes")
+param([string]$Root = "H:\__Emulator__\PuceArcade_Bad_Dudes", [string]$Assignee = "rust-dev", [string]$BoardSlug = "baddudes",
+      [string]$Model = "Qwen4-35B-A3B", [string]$Provider = "custom:local-(127.0.0.1:8080)")
 $ErrorActionPreference = "Continue"
 & hermes kanban boards create $BoardSlug --name "Data East Bad Dudes" 2>&1 | Out-Null
 & hermes kanban boards switch $BoardSlug
@@ -9,6 +10,8 @@ $ids = @{}
 foreach ($t in $cards) {
   if ($t.status -eq "done") { continue }
   $a = @("kanban","create",$t.title,"--body-file","$Root\$($t.file)","--idempotency-key","pucearcade-baddudes-$($t.id)","--workspace","dir:$Root","--tenant",$BoardSlug,"--assignee",$Assignee,"--json")
+  # modèle local de chaque carte (vide : modèle du profil)
+  if ($Model) { $a += @("--model",$Model); if ($Provider) { $a += @("--provider",$Provider) } }
   foreach ($d in $t.deps) { if ($ids.ContainsKey($d)) { $a += @("--parent",$ids[$d]) } }
   # carte sans parente importee : creee bloquee, l'utilisateur la debloque pour lancer la chaine
   if (-not ($a -contains "--parent")) { $a += @("--initial-status","blocked") }
