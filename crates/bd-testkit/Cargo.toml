@@ -1,0 +1,9 @@
+[package]
+name = "bd-testkit"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+bd-common = { path = "../bd-common" }
+png = "0.18"

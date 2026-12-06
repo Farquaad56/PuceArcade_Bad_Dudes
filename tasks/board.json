@@ -1,0 +1,517 @@
+[
+ {
+  "id": "T000",
+  "title": "T000 — Prise en main : gate verte, configuration, dépôt git",
+  "phase": "P0 Prise en main",
+  "deps": [],
+  "file": "tasks/T000.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T100",
+  "title": "T100 — bd-cart : sources de fichiers (dossier, zip, chaîne)",
+  "phase": "P1 Cartouche",
+  "deps": [
+   "T000"
+  ],
+  "file": "tasks/T100.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T101",
+  "title": "T101 — bd-cart : construction des régions (entrelacement, ROM_CONTINUE) et CRC",
+  "phase": "P1 Cartouche",
+  "deps": [
+   "T100"
+  ],
+  "file": "tasks/T101.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T102",
+  "title": "T102 — bd-cart : bd.toml et chargement d'un jeu complet",
+  "phase": "P1 Cartouche",
+  "deps": [
+   "T101"
+  ],
+  "file": "tasks/T102.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T200",
+  "title": "T200 — r65c02 : cœur, reset, décodage, adressage, chargements et rangements",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T102"
+  ],
+  "file": "tasks/T200.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T201",
+  "title": "T201 — r65c02 : ALU (ADC/SBC binaire et décimal, logique, comparaisons, BIT)",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T200"
+  ],
+  "file": "tasks/T201.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T202",
+  "title": "T202 — r65c02 : lecture-modification-écriture, TSB/TRB, RMB/SMB",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T201"
+  ],
+  "file": "tasks/T202.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T203",
+  "title": "T203 — r65c02 : transferts, pile, drapeaux, NOP",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T202"
+  ],
+  "file": "tasks/T203.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T204",
+  "title": "T204 — r65c02 : branchements, BRA, BBR/BBS, JMP, JSR/RTS",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T203"
+  ],
+  "file": "tasks/T204.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T205",
+  "title": "T205 — r65c02 : interruptions, BRK, RTI, WAI, STP",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T204"
+  ],
+  "file": "tasks/T205.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T206",
+  "title": "T206 — r65c02 : balayage des 254 codes et programmes de contrôle",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T205"
+  ],
+  "file": "tasks/T206.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T300",
+  "title": "T300 — bd-mcs51 : copie du cœur MCS-51 du System 16",
+  "phase": "P3 MCU i8751",
+  "deps": [
+   "T206"
+  ],
+  "file": "tasks/T300.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T301",
+  "title": "T301 — bd-mcs51 : protocole dec0 (programme 8051 synthétique) et sauvegarde d'état",
+  "phase": "P3 MCU i8751",
+  "deps": [
+   "T300"
+  ],
+  "file": "tasks/T301.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T400",
+  "title": "T400 — bd-oki : copie de cps-oki et vecteurs MAME",
+  "phase": "P4 Puces son",
+  "deps": [
+   "T301"
+  ],
+  "file": "tasks/T400.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T401",
+  "title": "T401 — bd-ym2203 : copie du moteur FM et SSG du NeoGeo",
+  "phase": "P4 Puces son",
+  "deps": [
+   "T400"
+  ],
+  "file": "tasks/T401.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T402",
+  "title": "T402 — bd-ym2203 : registres OPN (opn_registers_base<false>)",
+  "phase": "P4 Puces son",
+  "deps": [
+   "T401"
+  ],
+  "file": "tasks/T402.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T403",
+  "title": "T403 — bd-ym2203 : puce Ym2203, ClockedYm2203 et vecteurs ymfm",
+  "phase": "P4 Puces son",
+  "deps": [
+   "T402"
+  ],
+  "file": "tasks/T403.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T404",
+  "title": "T404 — bd-ym3812 : copie du moteur et registres OPL2 (opl_registers_base<2>)",
+  "phase": "P4 Puces son",
+  "deps": [
+   "T403"
+  ],
+  "file": "tasks/T404.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T405",
+  "title": "T405 — bd-ym3812 : moteur 2 opérateurs (OPL)",
+  "phase": "P4 Puces son",
+  "deps": [
+   "T404"
+  ],
+  "file": "tasks/T405.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T406",
+  "title": "T406 — bd-ym3812 : mode rythme et bruit",
+  "phase": "P4 Puces son",
+  "deps": [
+   "T405"
+  ],
+  "file": "tasks/T406.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T407",
+  "title": "T407 — bd-ym3812 : puce Ym3812, ClockedYm3812 et vecteurs ymfm",
+  "phase": "P4 Puces son",
+  "deps": [
+   "T406"
+  ],
+  "file": "tasks/T407.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T500",
+  "title": "T500 — bd-bus : MainBus, mémoire et ports d'entrée",
+  "phase": "P5 Bus",
+  "deps": [
+   "T407"
+  ],
+  "file": "tasks/T500.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T501",
+  "title": "T501 — bd-bus : registres BAC06, DMA, latch son, priorité, interruptions",
+  "phase": "P5 Bus",
+  "deps": [
+   "T500"
+  ],
+  "file": "tasks/T501.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T502",
+  "title": "T502 — bd-bus : McuBus et registres MCU côté 68000",
+  "phase": "P5 Bus",
+  "deps": [
+   "T501"
+  ],
+  "file": "tasks/T502.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T503",
+  "title": "T503 — bd-bus : SoundHw et SoundBus (R65C02)",
+  "phase": "P5 Bus",
+  "deps": [
+   "T502"
+  ],
+  "file": "tasks/T503.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T504",
+  "title": "T504 — bd-bus : mixage et avance des puces (advance_audio)",
+  "phase": "P5 Bus",
+  "deps": [
+   "T503"
+  ],
+  "file": "tasks/T504.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T600",
+  "title": "T600 — bd-gfx : décodage des caractères, tuiles et sprites",
+  "phase": "P6 Vidéo",
+  "deps": [
+   "T504"
+  ],
+  "file": "tasks/T600.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T601",
+  "title": "T601 — bd-gfx : palette et vues (LineView, PfView)",
+  "phase": "P6 Vidéo",
+  "deps": [
+   "T600"
+  ],
+  "file": "tasks/T601.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T602",
+  "title": "T602 — bd-gfx : BAC06, formes et numéro de case",
+  "phase": "P6 Vidéo",
+  "deps": [
+   "T601"
+  ],
+  "file": "tasks/T602.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T603",
+  "title": "T603 — bd-gfx : ligne d'une carte BAC06 (défilement, rowscroll, colscroll, écran retourné)",
+  "phase": "P6 Vidéo",
+  "deps": [
+   "T602"
+  ],
+  "file": "tasks/T603.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T604",
+  "title": "T604 — bd-gfx : sprites MXC06",
+  "phase": "P6 Vidéo",
+  "deps": [
+   "T603"
+  ],
+  "file": "tasks/T604.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T605",
+  "title": "T605 — bd-gfx : composition d'une ligne (render_line)",
+  "phase": "P6 Vidéo",
+  "deps": [
+   "T604"
+  ],
+  "file": "tasks/T605.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T700",
+  "title": "T700 — bd-core : Machine, reset et jeu synthétique",
+  "phase": "P7 Machine",
+  "deps": [
+   "T605"
+  ],
+  "file": "tasks/T700.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T701",
+  "title": "T701 — bd-core : ordonnanceur (entrelacement des trois CPU, événement de ligne)",
+  "phase": "P7 Machine",
+  "deps": [
+   "T700"
+  ],
+  "file": "tasks/T701.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T702",
+  "title": "T702 — bd-core : rendu des lignes et run_frame",
+  "phase": "P7 Machine",
+  "deps": [
+   "T701"
+  ],
+  "file": "tasks/T702.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T703",
+  "title": "T703 — bd-core : son dans la machine (latch, NMI, IRQ des YM, audio)",
+  "phase": "P7 Machine",
+  "deps": [
+   "T702"
+  ],
+  "file": "tasks/T703.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T704",
+  "title": "T704 — bd-core : sauvegarde et chargement d'état",
+  "phase": "P7 Machine",
+  "deps": [
+   "T703"
+  ],
+  "file": "tasks/T704.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T705",
+  "title": "T705 — bd-core : accès de débogage et trace",
+  "phase": "P7 Machine",
+  "deps": [
+   "T704"
+  ],
+  "file": "tasks/T705.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T706",
+  "title": "T706 — bd-core : démarrage sur la vraie ROM (journal MCU et trace)",
+  "phase": "P7 Machine",
+  "deps": [
+   "T705"
+  ],
+  "file": "tasks/T706.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T707",
+  "title": "T707 — bd-testkit : comparaison avec les captures MAME (golden)",
+  "phase": "P7 Machine",
+  "deps": [
+   "T706"
+  ],
+  "file": "tasks/T707.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T800",
+  "title": "T800 — bd-gui : carte JAMMA (BdBoard), entrées et informations",
+  "phase": "P8 Frontal",
+  "deps": [
+   "T707"
+  ],
+  "file": "tasks/T800.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T801",
+  "title": "T801 — bd-gui : pilote (catalogue, chargement, états) et programme",
+  "phase": "P8 Frontal",
+  "deps": [
+   "T800"
+  ],
+  "file": "tasks/T801.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T802",
+  "title": "T802 — bd-gui : vues de débogage (CPU, mémoire, vidéo)",
+  "phase": "P8 Frontal",
+  "deps": [
+   "T801"
+  ],
+  "file": "tasks/T802.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T803",
+  "title": "T803 — bd-gui : DIP, réglages, vérification manuelle du frontal",
+  "phase": "P8 Frontal",
+  "deps": [
+   "T802"
+  ],
+  "file": "tasks/T803.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T900",
+  "title": "T900 — Conformité : démonstration identique à MAME",
+  "phase": "P9 Finition",
+  "deps": [
+   "T803"
+  ],
+  "file": "tasks/T900.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T901",
+  "title": "T901 — Performances et contrôle du son",
+  "phase": "P9 Finition",
+  "deps": [
+   "T900"
+  ],
+  "file": "tasks/T901.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T902",
+  "title": "T902 — Clone drgninja, vies et écran retourné",
+  "phase": "P9 Finition",
+  "deps": [
+   "T901"
+  ],
+  "file": "tasks/T902.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ }
+]

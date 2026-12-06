@@ -1,0 +1,13 @@
+[package]
+name = "bd-cart"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+bd-common = { path = "../bd-common" }
+toml = "0.8"
+zip = "2"
+
+[dev-dependencies]
+tempfile = "3"

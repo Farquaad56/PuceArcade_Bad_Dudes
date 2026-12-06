@@ -1,0 +1,23 @@
+[package]
+name = "bd-core"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+bd-common = { path = "../bd-common" }
+bd-cart = { path = "../bd-cart" }
+bd-r65c02 = { path = "../bd-r65c02" }
+bd-mcs51 = { path = "../bd-mcs51" }
+bd-ym2203 = { path = "../bd-ym2203" }
+bd-ym3812 = { path = "../bd-ym3812" }
+bd-oki = { path = "../bd-oki" }
+bd-gfx = { path = "../bd-gfx" }
+bd-bus = { path = "../bd-bus" }
+puce-m68k = { workspace = true }
+serde = { workspace = true }
+bincode = { workspace = true }
+
+[dev-dependencies]
+bd-testkit = { path = "../bd-testkit" }
+png = "0.18"

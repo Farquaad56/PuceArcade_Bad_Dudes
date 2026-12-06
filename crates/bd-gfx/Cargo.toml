@@ -1,0 +1,8 @@
+[package]
+name = "bd-gfx"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+bd-common = { path = "../bd-common" }

@@ -1,0 +1,12 @@
+# Configuration locale : copier en bd.toml.
+[paths]
+roms_dir = "X:/Mame_0287/roms"
+saves_dir = "saves"
+mame = "X:/Mame_0287/mame.exe"
+
+[system]
+game = "baddudes"
+allow_bad_crc = false
+
+# [dips]
+# baddudes = { dsw = 0x7FFF }

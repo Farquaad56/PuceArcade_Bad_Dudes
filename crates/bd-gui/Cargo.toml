@@ -1,0 +1,16 @@
+[package]
+name = "bd-gui"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+bd-common = { path = "../bd-common" }
+bd-cart = { path = "../bd-cart" }
+bd-core = { path = "../bd-core" }
+puce-jamma = { workspace = true }
+puce-jamma-gui = { workspace = true }
+
+[lib]
+name = "bd_gui"
+path = "src/lib.rs"

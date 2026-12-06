@@ -1,0 +1,17 @@
+target/
+out/
+roms/
+saves/
+screenshots/
+tests-data/golden/
+bd.toml
+prefs.toml
+cfg/
+nvram/
+snap/
+_to_delete/
+__pycache__/
+*.rom
+*.zip
+*.7z
+*.exe

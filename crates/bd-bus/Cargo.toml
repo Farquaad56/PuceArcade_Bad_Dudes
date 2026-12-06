@@ -1,0 +1,15 @@
+[package]
+name = "bd-bus"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+bd-common = { path = "../bd-common" }
+bd-r65c02 = { path = "../bd-r65c02" }
+bd-mcs51 = { path = "../bd-mcs51" }
+bd-ym2203 = { path = "../bd-ym2203" }
+bd-ym3812 = { path = "../bd-ym3812" }
+bd-oki = { path = "../bd-oki" }
+puce-m68k = { workspace = true }
+serde = { workspace = true }
