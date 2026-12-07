@@ -7,5 +7,12 @@ pub mod regs;
 #[rustfmt::skip]
 pub mod tables;
 
+pub(crate) mod addressing;
+pub(crate) mod alu;
+pub mod exec;
+pub(crate) mod ops_load;
+#[cfg(test)]
+mod testutil;
+
 pub use bus::Bus;
 pub use regs::{R65c02, Wait};
