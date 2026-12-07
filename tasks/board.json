@@ -230,7 +230,7 @@
  },
  {
   "id": "T404",
-  "title": "T404 — bd-ym3812: engine copy and OPL2 registers (opl_registers_base<2>)",
+  "title": "T404 — bd-ym3812: OPL2 registers (opl_registers_base<2>) and shared tables",
   "phase": "P4 Sound chips",
   "deps": [
    "T403b"
@@ -241,7 +241,7 @@
  },
  {
   "id": "T405",
-  "title": "T405 — bd-ym3812: 2-operator engine (OPL)",
+  "title": "T405 — bd-ym3812: OPL engine (2-operator channels, rhythm outputs)",
   "phase": "P4 Sound chips",
   "deps": [
    "T404"
@@ -252,7 +252,7 @@
  },
  {
   "id": "T406",
-  "title": "T406 — bd-ym3812: rhythm mode and noise",
+  "title": "T406 — bd-ym3812: Ym3812 chip",
   "phase": "P4 Sound chips",
   "deps": [
    "T405"
@@ -263,7 +263,7 @@
  },
  {
   "id": "T407",
-  "title": "T407 — bd-ym3812: Ym3812 chip, ClockedYm3812 and ymfm vectors",
+  "title": "T407 — bd-ym3812: ClockedYm3812 and ymfm vectors",
   "phase": "P4 Sound chips",
   "deps": [
    "T406"

@@ -1,0 +1,266 @@
+diff --git a/crates/bd-ym3812/src/common.rs b/crates/bd-ym3812/src/common.rs
+index ffe27c6..aed00ee 100644
+--- a/crates/bd-ym3812/src/common.rs
++++ b/crates/bd-ym3812/src/common.rs
+@@ -188,7 +188,6 @@ pub const EG_STATES: usize = 6;
+ 
+ /// Interface inerte posée à la désérialisation, remplacée par `Ym3812::restore`.
+ #[cfg(feature = "serde")]
+-#[allow(dead_code)] // used by Ym3812::restore (card T406)
+ pub(crate) struct NullIntf;
+ 
+ #[cfg(feature = "serde")]
+diff --git a/crates/bd-ym3812/src/lib.rs b/crates/bd-ym3812/src/lib.rs
+index 4e23e71..a9540fe 100644
+--- a/crates/bd-ym3812/src/lib.rs
++++ b/crates/bd-ym3812/src/lib.rs
+@@ -8,6 +8,7 @@ pub mod fm_operator;
+ #[rustfmt::skip]
+ pub mod fm_tables;
+ pub mod opl_regs;
++pub mod ym3812;
+ 
+ #[cfg(feature = "serde")]
+ pub(crate) mod serde_arr;
+diff --git a/crates/bd-ym3812/src/ym3812.rs b/crates/bd-ym3812/src/ym3812.rs
+new file mode 100644
+index 0000000..8cadd56
+--- /dev/null
++++ b/crates/bd-ym3812/src/ym3812.rs
+@@ -0,0 +1,236 @@
++// license:BSD-3-Clause
++// copyright-holders:Aaron Giles
++//! YM3812 (OPL2) : 9 canaux FM à 2 opérateurs + rythmes, vu du bus (registres, statut, génération).
++//! Porté de ref/ymfm/src/ymfm_opl.h (l.594-630) et ymfm_opl.cpp (l.1114-1250).
++//!
++//! PORT-NOTE : l'interface hôte est un `Rc<RefCell<dyn YmfmInterface>>` (`SharedIntf`) enveloppé dans
++//! un `IntfHandle` (même schéma que bd-ym2203). `save_restore` n'est pas porté (serde + `restore`).
++
++use std::cell::RefCell;
++use std::rc::Rc;
++
++use crate::common::{AccessClass, Output, YmfmInterface};
++use crate::fm_engine::FmEngine;
++
++/// Interface hôte partagée.
++pub type SharedIntf = Rc<RefCell<dyn YmfmInterface>>;
++
++/// Poignée qui relaie vers l'interface partagée.
++pub struct IntfHandle(pub SharedIntf);
++
++impl YmfmInterface for IntfHandle {
++    fn sync_mode_write(&mut self, data: u8) {
++        self.0.borrow_mut().sync_mode_write(data);
++    }
++    fn sync_check_interrupts(&mut self) {
++        self.0.borrow_mut().sync_check_interrupts();
++    }
++    fn set_timer(&mut self, tnum: u32, duration_in_clocks: i32) {
++        self.0.borrow_mut().set_timer(tnum, duration_in_clocks);
++    }
++    fn set_busy_end(&mut self, clocks: u32) {
++        self.0.borrow_mut().set_busy_end(clocks);
++    }
++    fn is_busy(&self) -> bool {
++        self.0.borrow().is_busy()
++    }
++    fn update_irq(&mut self, asserted: bool) {
++        self.0.borrow_mut().update_irq(asserted);
++    }
++    fn external_read(&mut self, access: AccessClass, address: u32) -> u8 {
++        self.0.borrow_mut().external_read(access, address)
++    }
++    fn external_write(&mut self, access: AccessClass, address: u32, data: u8) {
++        self.0.borrow_mut().external_write(access, address, data);
++    }
++}
++
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct Ym3812 {
++    /// Registre d'adresse.
++    address: u8,
++    /// Interface du moteur FM.
++    #[cfg_attr(feature = "serde", serde(skip, default = "null_handle"))]
++    fm_intf: IntfHandle,
++    /// Moteur FM central.
++    fm: FmEngine,
++}
++
++impl Ym3812 {
++    pub const OUTPUTS: u32 = 1;
++
++    /// Constructeur.
++    pub fn new(intf: SharedIntf) -> Self {
++        Ym3812 {
++            address: 0,
++            fm_intf: IntfHandle(intf),
++            fm: FmEngine::new(),
++        }
++    }
++
++    /// Remet le système à zéro.
++    pub fn reset(&mut self) {
++        self.fm.reset(&mut self.fm_intf);
++    }
++
++    pub fn fm(&self) -> &FmEngine {
++        &self.fm
++    }
++
++    /// Fréquence d'échantillonnage (horloge / 72).
++    pub fn sample_rate(&self, input_clock: u32) -> u32 {
++        self.fm.sample_rate(input_clock)
++    }
++
++    /// Appelé par l'hôte quand un timer armé via `set_timer` expire.
++    pub fn engine_timer_expired(&mut self, tnum: u32) {
++        self.fm.engine_timer_expired(tnum, &mut self.fm_intf);
++    }
++
++    /// Lit le registre de statut.
++    pub fn read_status(&mut self) -> u8 {
++        self.fm.status() | 0x06
++    }
++
++    /// Gère une lecture depuis le composant (offset impair : « inhibit », 0xFF).
++    pub fn read(&mut self, offset: u32) -> u8 {
++        match offset & 1 {
++            0 => self.read_status(),
++            _ => 0xff,
++        }
++    }
++
++    /// Écriture du registre d'adresse.
++    pub fn write_address(&mut self, data: u8) {
++        // pas de signal busy exposé, mais 12 horloges minimum entre écritures d'adresse
++        let busy = 12 * self.fm.clock_prescale();
++        self.fm_intf.set_busy_end(busy);
++
++        // fixe simplement l'adresse
++        self.address = data;
++    }
++
++    /// Écriture du registre de données.
++    pub fn write_data(&mut self, data: u8) {
++        // pas de signal busy exposé, mais 84 horloges minimum entre écritures de données
++        let busy = 84 * self.fm.clock_prescale();
++        self.fm_intf.set_busy_end(busy);
++
++        // écrit dans le FM
++        self.fm.write(self.address as u16, data, &mut self.fm_intf);
++    }
++
++    /// Gère une écriture via l'interface de registres.
++    pub fn write(&mut self, offset: u32, data: u8) {
++        match offset & 1 {
++            0 => self.write_address(data),
++            _ => self.write_data(data),
++        }
++    }
++
++    /// Génère `output.len()` échantillons (1 voie).
++    pub fn generate(&mut self, output: &mut [i32]) {
++        for out in output.iter_mut() {
++            // cadence le système
++            self.fm.clock(FmEngine::ALL_CHANNELS);
++
++            // met à jour la sortie FM
++            let mut o = Output::<2> { data: [0; 2] };
++            self.fm.output(&mut o, 1, 32767, FmEngine::ALL_CHANNELS);
++
++            // le YM3812 sort sur un DAC externe (YM3014) mantisse/exposant : aller-retour 10.3
++            o.roundtrip_fp();
++            *out = o.data[0];
++        }
++    }
++}
++
++#[cfg(feature = "serde")]
++fn null_handle() -> IntfHandle {
++    IntfHandle(Rc::new(RefCell::new(crate::common::NullIntf)))
++}
++
++#[cfg(feature = "serde")]
++impl Ym3812 {
++    /// Remplace tout l'état par `other` (désérialisé) en conservant l'interface hôte.
++    pub fn restore(&mut self, mut other: Ym3812) {
++        std::mem::swap(&mut self.fm_intf, &mut other.fm_intf);
++        *self = other;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[derive(Default)]
++    struct Mock {
++        timers: Vec<(u32, i32)>,
++        busy_ends: Vec<u32>,
++        irqs: Vec<bool>,
++    }
++
++    impl YmfmInterface for Mock {
++        fn sync_mode_write(&mut self, _data: u8) {}
++        fn sync_check_interrupts(&mut self) {}
++        fn set_timer(&mut self, tnum: u32, duration: i32) {
++            self.timers.push((tnum, duration));
++        }
++        fn set_busy_end(&mut self, clocks: u32) {
++            self.busy_ends.push(clocks);
++        }
++        fn update_irq(&mut self, asserted: bool) {
++            self.irqs.push(asserted);
++        }
++    }
++
++    fn chip() -> (Ym3812, Rc<RefCell<Mock>>) {
++        let mock = Rc::new(RefCell::new(Mock::default()));
++        let intf: SharedIntf = mock.clone();
++        let mut chip = Ym3812::new(intf);
++        chip.reset();
++        mock.borrow_mut().timers.clear();
++        mock.borrow_mut().irqs.clear();
++        (chip, mock)
++    }
++
++    #[test]
++    fn status_after_reset_and_inhibit_port() {
++        let (mut chip, _mock) = chip();
++        assert_eq!(chip.read(0), 0x06);
++        assert_eq!(chip.read(1), 0xFF);
++        assert_eq!(chip.sample_rate(3_000_000), 3_000_000 / 72);
++    }
++
++    #[test]
++    fn busy_ends_for_address_and_data() {
++        let (mut chip, mock) = chip();
++        chip.write(0, 0x20);
++        chip.write(1, 0x01);
++        assert_eq!(mock.borrow().busy_ends, vec![48, 336]);
++    }
++
++    #[test]
++    fn timer_1_irq_and_reset() {
++        let (mut chip, mock) = chip();
++        chip.write(0, 0x02);
++        chip.write(1, 0xFF); // timer 1 : (1024 - 0xFF*4) = 4 -> 4 * 18 * 4 = 288 horloges
++        chip.write(0, 0x04);
++        chip.write(1, 0x01); // démarre le timer 1
++        assert_eq!(mock.borrow().timers, vec![(1, -1), (0, 288)]);
++        chip.engine_timer_expired(0);
++        assert_eq!(chip.read(0), 0x80 | 0x40 | 0x06);
++        assert_eq!(mock.borrow().irqs, vec![true]);
++        chip.write(1, 0x80); // reset IRQ
++        assert_eq!(chip.read(0), 0x06);
++        assert_eq!(mock.borrow().irqs, vec![true, false]);
++    }
++
++    #[test]
++    fn generate_after_reset_is_silent() {
++        let (mut chip, _mock) = chip();
++        let mut out = [5; 16];
++        chip.generate(&mut out);
++        assert_eq!(out, [0; 16]);
++    }
++}

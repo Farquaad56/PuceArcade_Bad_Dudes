@@ -41,10 +41,10 @@
 | [T402](T402.md) | bd-ym2203: OPN registers (opn_registers_base<false>) and OPN tests | 0 | 12k |
 | [T403](T403.md) | bd-ym2203: YM2203 SSG resampler and Ym2203 chip | 0 | 12k |
 | [T403b](T403b.md) | bd-ym2203: ClockedYm2203 and ymfm vectors | 0 | 12k |
-| [T404](T404.md) | bd-ym3812: engine copy and OPL2 registers (opl_registers_base<2>) | 230 | 43k |
-| [T405](T405.md) | bd-ym3812: 2-operator engine (OPL) | 200 | 42k |
-| [T406](T406.md) | bd-ym3812: rhythm mode and noise | 170 | 35k |
-| [T407](T407.md) | bd-ym3812: Ym3812 chip, ClockedYm3812 and ymfm vectors | 160 | 34k |
+| [T404](T404.md) | bd-ym3812: OPL2 registers (opl_registers_base<2>) and shared tables | 0 | 12k |
+| [T405](T405.md) | bd-ym3812: OPL engine (2-operator channels, rhythm outputs) | 0 | 12k |
+| [T406](T406.md) | bd-ym3812: Ym3812 chip | 0 | 12k |
+| [T407](T407.md) | bd-ym3812: ClockedYm3812 and ymfm vectors | 0 | 12k |
 
 ## P5 Bus
 | Card | Title | Lines of code | Estimated session |

@@ -1,0 +1,500 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 13c3a01..66f37a1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -565,6 +565,7 @@ dependencies = [
+ name = "bd-ym3812"
+ version = "0.1.0"
+ dependencies = [
++ "bincode",
+  "serde",
+ ]
+ 
+diff --git a/crates/bd-ym3812/Cargo.toml b/crates/bd-ym3812/Cargo.toml
+index 1aa01b4..c5d0da0 100644
+--- a/crates/bd-ym3812/Cargo.toml
++++ b/crates/bd-ym3812/Cargo.toml
+@@ -7,6 +7,9 @@ license-file.workspace = true
+ [dependencies]
+ serde = { workspace = true }
+ 
++[dev-dependencies]
++bincode = { workspace = true }
++
+ [features]
+ default = ["serde"]
+ serde = []
+diff --git a/crates/bd-ym3812/src/clocked.rs b/crates/bd-ym3812/src/clocked.rs
+new file mode 100644
+index 0000000..2a84dd8
+--- /dev/null
++++ b/crates/bd-ym3812/src/clocked.rs
+@@ -0,0 +1,275 @@
++//! `ClockedYm3812` : YM3812 piloté en horloges de la puce (ARCHITECTURE §Puces son).
++//! Conventions de temps : en-tête de tools/ymfm_golden.cpp. L'échantillon n (n >= 1) est produit à
++//! l'instant n * 72 ; avant lui, les timers dont l'échéance <= n * 72 expirent dans l'ordre
++//! chronologique (timer 0 si égalité). `write` agit à l'instant courant.
++
++use std::cell::RefCell;
++use std::rc::Rc;
++
++use crate::common::YmfmInterface;
++use crate::ym3812::{SharedIntf, Ym3812};
++
++/// Horloges de la puce par échantillon de sortie (18 opérateurs x prescale 4).
++pub const CLOCKS_PER_SAMPLE: u64 = 72;
++
++/// État temporel partagé avec la puce (interface ymfm).
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct Timing {
++    /// Instant courant, en horloges de la puce.
++    pub t: u64,
++    /// Échéance des deux timers (None : arrêté).
++    pub deadline: [Option<u64>; 2],
++    /// Fin de l'état occupé.
++    pub busy_end: u64,
++    /// Dernier état de la ligne IRQ.
++    pub irq: bool,
++}
++
++impl YmfmInterface for Timing {
++    fn sync_mode_write(&mut self, _data: u8) {}
++    fn sync_check_interrupts(&mut self) {}
++    fn set_timer(&mut self, tnum: u32, duration: i32) {
++        self.deadline[tnum as usize] = if duration < 0 {
++            None
++        } else {
++            Some(self.t + duration as u64)
++        };
++    }
++    fn set_busy_end(&mut self, clocks: u32) {
++        self.busy_end = self.t + clocks as u64;
++    }
++    fn is_busy(&self) -> bool {
++        self.t < self.busy_end
++    }
++    fn update_irq(&mut self, asserted: bool) {
++        self.irq = asserted;
++    }
++}
++
++pub struct ClockedYm3812 {
++    timing: Rc<RefCell<Timing>>,
++    chip: Ym3812,
++    /// Numéro du prochain échantillon à produire (>= 1).
++    next: u64,
++    samples: Vec<i32>,
++}
++
++impl Default for ClockedYm3812 {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl ClockedYm3812 {
++    /// Puce remise à zéro, instant 0.
++    pub fn new() -> Self {
++        let timing = Rc::new(RefCell::new(Timing::default()));
++        let shared: SharedIntf = timing.clone();
++        let mut chip = Ym3812::new(shared);
++        chip.reset();
++        ClockedYm3812 {
++            timing,
++            chip,
++            next: 1,
++            samples: Vec::new(),
++        }
++    }
++
++    /// Remet la puce à zéro (timers arrêtés, IRQ basse) ; l'instant courant est conservé.
++    pub fn reset(&mut self) {
++        {
++            let mut tm = self.timing.borrow_mut();
++            tm.deadline = [None, None];
++            tm.busy_end = 0;
++            tm.irq = false;
++        }
++        self.chip.reset();
++    }
++
++    /// Lecture (offset 0 : statut, 1 : 0xFF).
++    pub fn read(&mut self, off: u32) -> u8 {
++        self.chip.read(off)
++    }
++
++    /// Écriture (offset 0 : adresse, 1 : données) à l'instant courant.
++    pub fn write(&mut self, off: u32, v: u8) {
++        self.chip.write(off, v);
++    }
++
++    /// Ligne IRQ (dernier `update_irq`).
++    pub fn irq(&self) -> bool {
++        self.timing.borrow().irq
++    }
++
++    /// Instant courant, en horloges de la puce.
++    pub fn now(&self) -> u64 {
++        self.timing.borrow().t
++    }
++
++    /// Accès à la puce.
++    pub fn chip(&self) -> &Ym3812 {
++        &self.chip
++    }
++
++    /// Fait expirer, dans l'ordre chronologique, les timers dont l'échéance est <= `limit`
++    /// (`inclusive`) ou < `limit`.
++    fn fire_timers(&mut self, limit: u64, inclusive: bool) {
++        loop {
++            let best = {
++                let tm = self.timing.borrow();
++                let mut best: Option<usize> = None;
++                for k in 0..2 {
++                    if let Some(d) = tm.deadline[k] {
++                        let due = if inclusive { d <= limit } else { d < limit };
++                        if due && best.is_none_or(|b| d < tm.deadline[b].unwrap()) {
++                            best = Some(k);
++                        }
++                    }
++                }
++                best
++            };
++            let Some(b) = best else { break };
++            {
++                let mut tm = self.timing.borrow_mut();
++                tm.t = tm.deadline[b].unwrap();
++                tm.deadline[b] = None;
++            }
++            self.chip.engine_timer_expired(b as u32);
++        }
++    }
++
++    /// Produit tous les échantillons dont l'instant est <= `clocks`, puis fait expirer les timers
++    /// dont l'échéance est < `clocks` ; l'instant courant devient `clocks` (s'il est plus grand).
++    pub fn advance_to(&mut self, clocks: u64) {
++        while self.next * CLOCKS_PER_SAMPLE <= clocks {
++            let target = self.next * CLOCKS_PER_SAMPLE;
++            self.fire_timers(target, true);
++            self.timing.borrow_mut().t = target;
++            let mut o = [0i32; 1];
++            self.chip.generate(&mut o);
++            self.samples.push(o[0]);
++            self.next += 1;
++        }
++        if clocks > self.timing.borrow().t {
++            self.fire_timers(clocks, false);
++            self.timing.borrow_mut().t = clocks;
++        }
++    }
++
++    /// Déplace les échantillons produits dans `out` (1 voie).
++    pub fn take_samples(&mut self, out: &mut Vec<i32>) {
++        out.append(&mut self.samples);
++    }
++}
++
++#[cfg(feature = "serde")]
++#[derive(serde::Serialize)]
++struct StateRef<'a> {
++    timing: Timing,
++    chip: &'a Ym3812,
++    next: u64,
++    samples: &'a Vec<i32>,
++}
++
++#[cfg(feature = "serde")]
++#[derive(serde::Deserialize)]
++struct State {
++    timing: Timing,
++    chip: Ym3812,
++    next: u64,
++    samples: Vec<i32>,
++}
++
++#[cfg(feature = "serde")]
++impl serde::Serialize for ClockedYm3812 {
++    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
++        StateRef {
++            timing: *self.timing.borrow(),
++            chip: &self.chip,
++            next: self.next,
++            samples: &self.samples,
++        }
++        .serialize(s)
++    }
++}
++
++#[cfg(feature = "serde")]
++impl<'de> serde::Deserialize<'de> for ClockedYm3812 {
++    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
++        let st = State::deserialize(d)?;
++        // reconstruit l'interface partagée puis y rebranche la puce désérialisée
++        let mut c = ClockedYm3812::new();
++        *c.timing.borrow_mut() = st.timing;
++        c.chip.restore(st.chip);
++        c.next = st.next;
++        c.samples = st.samples;
++        Ok(c)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn w(c: &mut ClockedYm3812, reg: u8, val: u8) {
++        c.write(0, reg);
++        c.write(1, val);
++    }
++
++    #[test]
++    fn advance_produces_one_sample_every_72_clocks() {
++        let mut c = ClockedYm3812::new();
++        c.advance_to(71);
++        let mut out = Vec::new();
++        c.take_samples(&mut out);
++        assert!(out.is_empty());
++        c.advance_to(216);
++        c.take_samples(&mut out);
++        assert_eq!(out.len(), 3);
++        assert_eq!(c.now(), 216);
++    }
++
++    #[test]
++    fn timer_1_raises_irq_at_its_deadline() {
++        let mut c = ClockedYm3812::new();
++        w(&mut c, 0x02, 0xFF); // (1024 - 0xFF * 4) = 4 -> 4 * 18 * 4 = 288 horloges
++        w(&mut c, 0x04, 0x01); // démarre le timer 1
++        c.advance_to(287);
++        assert!(!c.irq());
++        c.advance_to(289);
++        assert!(c.irq());
++        assert_eq!(c.read(0), 0xC6);
++        w(&mut c, 0x04, 0x80); // reset IRQ
++        assert!(!c.irq());
++    }
++
++    #[test]
++    fn save_state_round_trip() {
++        let mut a = ClockedYm3812::new();
++        w(&mut a, 0x02, 0xF0);
++        w(&mut a, 0x04, 0x01);
++        for (r, v) in [
++            (0x20u8, 0x21u8),
++            (0x23, 0x21),
++            (0x43, 0x00),
++            (0x60, 0xF4),
++            (0x63, 0xF4),
++        ] {
++            w(&mut a, r, v);
++        }
++        w(&mut a, 0xA0, 0x44);
++        w(&mut a, 0xB0, 0x32);
++        a.advance_to(10_000);
++        let bytes = bincode::serialize(&a).unwrap();
++        let mut b: ClockedYm3812 = bincode::deserialize(&bytes).unwrap();
++        a.advance_to(50_000);
++        b.advance_to(50_000);
++        let (mut sa, mut sb) = (Vec::new(), Vec::new());
++        a.take_samples(&mut sa);
++        b.take_samples(&mut sb);
++        assert!(sa.iter().any(|&v| v != 0));
++        assert_eq!(sa, sb);
++        assert_eq!(a.irq(), b.irq());
++    }
++}
+diff --git a/crates/bd-ym3812/src/lib.rs b/crates/bd-ym3812/src/lib.rs
+index a9540fe..db2ff20 100644
+--- a/crates/bd-ym3812/src/lib.rs
++++ b/crates/bd-ym3812/src/lib.rs
+@@ -1,6 +1,7 @@
+ //! bd-ym3812 — YM3812 (OPL2), port of ymfm (BSD-3, Aaron Giles); engine adapted from bd-ym2203. spec: docs/spec/12-ym-reuse.md.
+ #![forbid(unsafe_code)]
+ 
++pub mod clocked;
+ pub mod common;
+ pub mod fm_channel;
+ pub mod fm_engine;
+@@ -12,3 +13,5 @@ pub mod ym3812;
+ 
+ #[cfg(feature = "serde")]
+ pub(crate) mod serde_arr;
++
++pub use clocked::ClockedYm3812;
+diff --git a/crates/bd-ym3812/tests/golden.rs b/crates/bd-ym3812/tests/golden.rs
+new file mode 100644
+index 0000000..dac8a48
+--- /dev/null
++++ b/crates/bd-ym3812/tests/golden.rs
+@@ -0,0 +1,169 @@
++//! Compare la sortie du YM3812 aux vecteurs générés par le vrai ymfm (tests-data/ym3812/*.bin,
++//! pilote tools/ymfm_golden.cpp, mêmes scénarios). Les fichiers ne sont pas optionnels.
++
++use bd_ym3812::clocked::{ClockedYm3812, CLOCKS_PER_SAMPLE};
++use std::path::PathBuf;
++
++const SAMPLES: u64 = 1000;
++
++/// Écriture planifiée « avant l'échantillon `before` » (>= 1) du registre `reg`.
++#[derive(Clone, Copy)]
++struct W {
++    before: u64,
++    reg: u8,
++    val: u8,
++}
++
++fn r(w: &mut Vec<W>, before: u64, reg: u8, val: u8) {
++    w.push(W { before, reg, val });
++}
++
++fn data_path(name: &str) -> PathBuf {
++    PathBuf::from(concat!(
++        env!("CARGO_MANIFEST_DIR"),
++        "/../../tests-data/ym3812"
++    ))
++    .join(name)
++}
++
++/// Rejoue `writes` ; retourne les échantillons clampés en i16 et `read(0)` après chaque échantillon.
++fn run(writes: &[W]) -> (Vec<i16>, Vec<u8>) {
++    let mut chip = ClockedYm3812::new();
++    let mut samples = Vec::new();
++    let mut status = Vec::new();
++    let mut wi = 0;
++    let mut buf = Vec::new();
++    for n in 1..=SAMPLES {
++        chip.advance_to((n - 1) * CLOCKS_PER_SAMPLE);
++        while wi < writes.len() && writes[wi].before <= n {
++            chip.write(0, writes[wi].reg);
++            chip.write(1, writes[wi].val);
++            wi += 1;
++        }
++        chip.advance_to(n * CLOCKS_PER_SAMPLE);
++        buf.clear();
++        chip.take_samples(&mut buf);
++        assert_eq!(buf.len(), 1, "un echantillon par pas de 72 horloges");
++        samples.push(buf[0].clamp(-32768, 32767) as i16);
++        status.push(chip.read(0));
++    }
++    (samples, status)
++}
++
++fn expected(name: &str) -> Vec<i16> {
++    let bytes = std::fs::read(data_path(&format!("{name}.bin")))
++        .unwrap_or_else(|e| panic!("{name}.bin illisible : {e}"));
++    assert_eq!(bytes.len(), 2000, "{name}.bin : taille inattendue");
++    bytes
++        .chunks_exact(2)
++        .map(|c| i16::from_le_bytes([c[0], c[1]]))
++        .collect()
++}
++
++fn check(name: &str, w: &[W]) -> Vec<u8> {
++    let (got, status) = run(w);
++    let want = expected(name);
++    assert_eq!(got.len(), want.len());
++    for (i, (g, e)) in got.iter().zip(want.iter()).enumerate() {
++        assert_eq!(g, e, "scenario {name} : premier ecart a l'echantillon {i}");
++    }
++    status
++}
++
++/// Canal mélodique (`opl_melodic` de tools/ymfm_golden.cpp).
++fn opl_melodic(w: &mut Vec<W>, b: u64, ch: usize, fnum: u16, block: u8, wave: u8) {
++    const SLOT: [[u8; 2]; 9] = [
++        [0, 3],
++        [1, 4],
++        [2, 5],
++        [8, 11],
++        [9, 12],
++        [10, 13],
++        [16, 19],
++        [17, 20],
++        [18, 21],
++    ];
++    for (k, &s) in SLOT[ch].iter().enumerate() {
++        r(w, b, 0x20 + s, 0x21);
++        r(w, b, 0x40 + s, if k == 1 { 0x00 } else { 0x18 });
++        r(w, b, 0x60 + s, 0xF4);
++        r(w, b, 0x80 + s, 0x26);
++        r(w, b, 0xE0 + s, wave);
++    }
++    let ch = ch as u8;
++    r(w, b, 0xC0 + ch, 0x06);
++    r(w, b, 0xA0 + ch, (fnum & 0xFF) as u8);
++    r(w, b, 0xB0 + ch, 0x20 | (block << 2) | (fnum >> 8) as u8);
++}
++
++#[test]
++fn silence() {
++    assert!(expected("silence").iter().all(|&s| s == 0));
++    check("silence", &[]);
++}
++
++#[test]
++fn fm() {
++    let mut w = Vec::new();
++    opl_melodic(&mut w, 1, 0, 0x244, 4, 0);
++    check("fm", &w);
++}
++
++#[test]
++fn waves() {
++    let mut w = Vec::new();
++    r(&mut w, 1, 0x01, 0x20);
++    opl_melodic(&mut w, 1, 4, 0x1C1, 5, 1);
++    opl_melodic(&mut w, 1, 8, 0x157, 3, 3);
++    r(&mut w, 600, 0xB4, 0x05);
++    check("waves", &w);
++}
++
++#[test]
++fn rhythm() {
++    let mut w = Vec::new();
++    for s in [16u8, 17, 18, 19, 20, 21] {
++        r(&mut w, 1, 0x20 + s, 0x01);
++        r(&mut w, 1, 0x40 + s, 0x00);
++        r(&mut w, 1, 0x60 + s, 0xF6);
++        r(&mut w, 1, 0x80 + s, 0x37);
++    }
++    for (a, b) in [(0xA6u8, 0xB6u8), (0xA7, 0xB7), (0xA8, 0xB8)] {
++        r(&mut w, 1, a, 0x57);
++        r(&mut w, 1, b, 0x09);
++    }
++    r(&mut w, 1, 0xBD, 0x3F);
++    r(&mut w, 300, 0xBD, 0x20);
++    r(&mut w, 400, 0xBD, 0x37);
++    check("rhythm", &w);
++}
++
++#[test]
++fn timers() {
++    let mut w = Vec::new();
++    r(&mut w, 1, 0x02, 0xF0);
++    r(&mut w, 1, 0x03, 0xC0);
++    r(&mut w, 1, 0x04, 0x03);
++    r(&mut w, 700, 0x04, 0x80);
++    r(&mut w, 701, 0x04, 0x01);
++    let status = check("timers", &w);
++    let want = std::fs::read(data_path("timers_status.bin")).expect("timers_status.bin illisible");
++    assert_eq!(want.len(), 1000);
++    for (i, (g, e)) in status.iter().zip(want.iter()).enumerate() {
++        assert_eq!(
++            g, e,
++            "scenario timers (statut) : premier ecart a l'echantillon {i}"
++        );
++    }
++}
++
++#[test]
++fn vib_trem() {
++    let mut w = Vec::new();
++    r(&mut w, 1, 0x08, 0x40);
++    r(&mut w, 1, 0xBD, 0xC0);
++    opl_melodic(&mut w, 1, 1, 0x2AE, 4, 0);
++    r(&mut w, 2, 0x23, 0xE1);
++    r(&mut w, 2, 0x20, 0xE1);
++    check("vib_trem", &w);
++}
