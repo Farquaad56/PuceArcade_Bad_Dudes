@@ -1,66 +1,69 @@
-# AGENTS.md — règles pour le LLM codeur (modèle local, contexte 135k)
-Projet : **PuceArcade Bad Dudes**, émulateur arcade en Rust. Référence : MAME 0.287 (`baddudes`, pilote `dataeast/dec0.cpp`).
-Hôte : Windows / PowerShell. Profil Hermes : `rust-dev`. Aucune ROM dans le dépôt.
+# AGENTS.md — rules for the coding LLM (local model, 135k context)
+Project: **PuceArcade Bad Dudes**, arcade emulator in Rust. Reference: MAME 0.287 (`baddudes`, driver `dataeast/dec0.cpp`).
+Host: Windows / PowerShell. Hermes profile: `rust-dev`. No ROM in the repository.
+Working folder: `H:\__Emulator__\PuceArcade_Bad_Dudes` (never another one).
+Note: `docs/` (specs, architecture) and the comments of copied code are written in French. Identifiers, values,
+formulas and section names (`§...`) are what matter; card references to `§Name` use the French heading as written in the doc.
 
-## Principe : Claude a réfléchi, tu appliques
-Architecture, algorithmes, constantes, interfaces, valeurs de test et commandes d'acceptation sont dans les cartes,
-`docs/ARCHITECTURE.md` et `docs/spec/`. Tu ne conçois rien.
+## Principle: Claude has thought it through, you apply it
+Architecture, algorithms, constants, interfaces, test values and acceptance commands are in the cards,
+`docs/ARCHITECTURE.md` and `docs/spec/`. You design nothing.
 
-## Boucle de travail
-1. Lire la fin de `docs/STATE.md` (15 dernières lignes) puis UNE carte `tasks/Txxx.md`. Lire seulement sa section « À lire ».
-2. Première sous-tâche sans commit `Txxx.n` (`git log --oneline -20`). Test d'abord (il doit échouer), puis code.
-3. Test ciblé, puis `powershell scripts/gate.ps1`.
-4. Commit `Txxx.n: message` (le commit vaut coche : ne pas éditer la carte).
-5. Fin de carte : STATE.md (fait / piège / suite, 5 lignes au plus), puis appeler TOI-MÊME l'outil Hermes `kanban_complete` (résumé :
-   fait, tests, fichiers). Jamais `delegate_task` (un sous-agent ne peut pas fermer la carte), jamais de fichier de compte rendu
-   (`txxx_completion.json`...). Bloqué : `kanban_block` avec la raison (et l'entrée de docs/QUESTIONS.md).
-   Ne JAMAIS modifier `tasks/` (board.json, INDEX.md, cartes) : c'est l'outil de Claude.
-6. Ne créer ou modifier QUE les fichiers de la section « Fichiers à créer / modifier ». Aucun fichier de brouillon dans le dépôt
-   (sorties de commandes : `out/`, ignoré par git).
+## Work loop
+1. Read the end of `docs/STATE.md` (last 15 lines) then ONE card `tasks/Txxx.md`. Read only its "Read" section.
+2. First subtask with no `Txxx.n` commit (`git log --oneline -20`). Test first (it must fail), then code.
+3. Targeted test, then `powershell scripts/gate.ps1`.
+4. Commit `Txxx.n: message` (the commit is the checkmark: do not edit the card).
+5. End of card: STATE.md (done / pitfall / next, 5 lines at most), then call the Hermes tool `kanban_complete` YOURSELF
+   (summary: done, tests, files). Never `delegate_task` (a sub-agent cannot close the card), never a report file
+   (`txxx_completion.json`...). Blocked: `kanban_block` with the reason (and the entry in docs/QUESTIONS.md).
+   NEVER modify `tasks/` (board.json, INDEX.md, cards): it is Claude's tool.
+6. Create or modify ONLY the files of the "Files to create / modify" section. Never create a crate or a file that is not listed.
+   No scratch file in the repository (command outputs: `out/`, ignored by git).
 
-## Budget de contexte (135k)
-- Une carte = une session neuve. L'en-tête donne le budget estimé (cible ≤ 60k).
-- À 90k : finir la sous-tâche en cours, écrire STATE.md, s'arrêter.
-- Fichier > 400 lignes : JAMAIS en entier. Lire les plages données par la carte :
+## Context budget (135k)
+- One card = one fresh session. The header gives the estimated budget (target ≤ 60k).
+- At 90k: finish the current subtask, write STATE.md, stop.
+- File > 400 lines: NEVER whole. Read the ranges given by the card:
   `Get-Content f | Select-Object -Skip (A-1) -First (B-A+1)`.
-  Pour trouver une fonction MAME : `Select-String -Path ref/mame/dec0.cpp -Pattern 'dec0_s_map' -Context 0,12`.
-- Jamais en entier : `ref/mame/dec0.cpp` (4405 lignes), `ref/mame/ow65c02.lst`, `ref/mame/om6502.lst`, `ref/ymfm/src/*`,
+  To find a MAME function: `Select-String -Path ref/mame/dec0.cpp -Pattern 'dec0_s_map' -Context 0,12`.
+- Never whole: `ref/mame/dec0.cpp` (4405 lines), `ref/mame/ow65c02.lst`, `ref/mame/om6502.lst`, `ref/ymfm/src/*`,
   `ref/mame/decbac06.cpp`, `tests-data/r65c02/instr.txt`.
-- Au plus 3 fichiers source complets ouverts. Sorties filtrées : `cargo test -p <crate> <module> 2>&1 | Select-Object -Last 40`.
+- At most 3 complete source files open. Filtered outputs: `cargo test -p <crate> <module> 2>&1 | Select-Object -Last 40`.
 
-## Références
-`docs/spec/` fait foi ; `ref/` sert à lever un détail. Si les deux se contredisent : `docs/QUESTIONS.md`, carte `blocked`.
-`ref/mame/` : extraits de MAME. `ref/ymfm/` : ymfm (oracle son). `ref/s16/mcs51/` : cœur MCS-51 à copier (System 16).
-`ref/cps1/` : OKI (`cps-oki`) à copier, et exemples 68000 (`cps-core`). `ref/ng-ym/` : FM/SSG du NeoGeo à copier.
-`ref/dd/` : modules de Double Dragon à copier ou imiter (cartouche, testkit, frontal, cœur). `ref/puce-jamma/` : contrat du frontal.
+## References
+`docs/spec/` is authoritative; `ref/` settles a detail. If the two disagree: `docs/QUESTIONS.md`, card `blocked`.
+`ref/mame/`: MAME extracts. `ref/ymfm/`: ymfm (sound oracle). `ref/s16/mcs51/`: MCS-51 core to copy (System 16).
+`ref/cps1/`: OKI (`cps-oki`) to copy, and 68000 examples (`cps-core`). `ref/ng-ym/`: NeoGeo FM/SSG to copy.
+`ref/dd/`: Double Dragon modules to copy or imitate (cartridge, testkit, frontend, core). `ref/puce-jamma/`: frontend contract.
 
 ## Code
-- Un crate par carte (sauf indication). Fichiers ≤ 400 lignes, fonctions ≤ 60 lignes (les fichiers COPIÉS de ref/ gardent leur
-  taille).
-- Fichiers GELÉS (ne pas modifier) : `bd-common`, `bd-cart/src/{romset,romsets_data,dips}.rs`,
-  `bd-r65c02/src/{bus,regs,tables}.rs`, `bd-bus/src/hw.rs`. Les `Cargo.toml` aussi, sauf si la carte le demande.
-- Copie d'un fichier de `ref/` : par COMMANDE (`Copy-Item`), puis éditions ciblées. Ne jamais le retaper.
-- Fichier porté de MAME ou de ymfm : en-tête `// license:BSD-3-Clause` et `// copyright-holders:` de la source.
-- `#![forbid(unsafe_code)]`, pas d'`unwrap` hors tests, déterminisme (pas d'horloge système, pas de threads
-  dans le cœur), `serde` dès l'écriture pour tout état (tableaux de plus de 32 éléments : `Vec`).
-- Après création d'un module : ajouter `mod` dans lib.rs et VÉRIFIER que ses tests apparaissent dans cargo test.
+- One crate per card (unless stated). Files ≤ 400 lines, functions ≤ 60 lines (files COPIED from ref/ keep their
+  size).
+- FROZEN files (do not modify): `bd-common`, `bd-cart/src/{romset,romsets_data,dips}.rs`,
+  `bd-r65c02/src/{bus,regs,tables}.rs`, `bd-bus/src/hw.rs`. `Cargo.toml` files too, unless the card asks.
+- Copying a file from `ref/`: by COMMAND (`Copy-Item`), then targeted edits. Never retype it.
+- File ported from MAME or ymfm: header `// license:BSD-3-Clause` and `// copyright-holders:` of the source.
+- `#![forbid(unsafe_code)]`, no `unwrap` outside tests, determinism (no system clock, no threads
+  in the core), `serde` from the start for every state (arrays of more than 32 elements: `Vec`).
+- After creating a module: add `mod` in lib.rs and CHECK that its tests show up in cargo test.
 
-## CPU : règles
-- Un test CPU construit un bus plat (`struct Ram(Vec<u8>)`, 64 Ko), pose les octets du programme, règle les
-  registres à la main, appelle `step` et vérifie registres, P, mémoire ET durée rendue.
-- Juge du R65C02 : `tests-data/r65c02/instr.txt` (SingleStepTests), lu par `crates/bd-r65c02/tests/common/` (écrit en T200,
-  puis GELÉ). La carte donne le fichier `tests/v_txxx.rs` à créer : ne jamais en retirer un code.
-- Ne jamais lancer ni modifier `tools/oracle/` ni `tools/ymfm_golden.cpp`.
-- Les durées de base viennent de `tables`. Ne jamais corriger une table ; en cas de doute : QUESTIONS.md.
-- Interdit : `#[allow(unreachable_patterns)]` ou tout `allow` qui masque un avertissement de `match`.
+## CPU: rules
+- A CPU test builds a flat bus (`struct Ram(Vec<u8>)`, 64 KB), puts the program bytes, sets the
+  registers by hand, calls `step` and checks registers, P, memory AND the returned duration.
+- R65C02 judge: `tests-data/r65c02/instr.txt` (SingleStepTests), read by `crates/bd-r65c02/tests/common/` (written in T200,
+  then FROZEN). The card gives the file `tests/v_txxx.rs` to create: never remove a code from it.
+- Never run or modify `tools/oracle/` or `tools/ymfm_golden.cpp`.
+- Base durations come from `tables`. Never fix a table; if in doubt: QUESTIONS.md.
+- Forbidden: `#[allow(unreachable_patterns)]` or any `allow` that hides a `match` warning.
 
-## Anti-boucle
-3 essais au plus sur le même échec, puis réduire le cas, noter dans STATE.md « Blocage », carte `blocked`.
-Un échec du gate n'est jamais « préexistant ».
-Un test de plus de 60 s sans ROM est un bug (boucle sans fin) : ne pas attendre ni relancer ; lancer avec
-`-- --test-threads=1` pour trouver son nom, puis corriger.
+## Anti-loop
+At most 3 attempts on the same failure, then reduce the case, write "Blocked" in STATE.md, card `blocked` (`kanban_block`).
+A gate failure is never "pre-existing".
+A test running more than 60 s without ROM is a bug (endless loop): do not wait or rerun; run with
+`-- --test-threads=1` to find its name, then fix.
 
-## Interdits
-`git push`, `git reset --hard`, `git rebase` ; modifier `puce-jamma*`, `puce-m68k`, `ref/`, les fichiers générés ou les données
-de test ; désactiver ou affaiblir un test ; commit de ROM, capture ou sauvegarde ;
-web pendant le développement (information manquante -> `docs/QUESTIONS.md`).
+## Forbidden
+`git push`, `git reset --hard`, `git rebase`; modifying `puce-jamma*`, `puce-m68k`, `ref/`, generated files or test
+data; disabling or weakening a test; committing a ROM, capture or save state;
+web during development (missing information -> `docs/QUESTIONS.md`).

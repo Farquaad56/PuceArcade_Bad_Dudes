@@ -1,91 +1,91 @@
-# Cartes (chaîne linéaire : chaque carte dépend de la précédente)
+# Cards (linear chain: each card depends on the previous one)
 
 
-## P0 Prise en main
-| Carte | Titre | Lignes de code | Session estimée |
+## P0 Getting started
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T000](T000.md) | Prise en main : gate verte, configuration, dépôt git | 5 | 16k |
+| [T000](T000.md) | Getting started: green gate, configuration, git repository | 5 | 16k |
 
-## P1 Cartouche
-| Carte | Titre | Lignes de code | Session estimée |
+## P1 Cartridge
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T100](T100.md) | bd-cart : sources de fichiers (dossier, zip, chaîne) | 60 | 22k |
-| [T101](T101.md) | bd-cart : construction des régions (entrelacement, ROM_CONTINUE) et CRC | 110 | 30k |
-| [T102](T102.md) | bd-cart : bd.toml et chargement d'un jeu complet | 140 | 33k |
+| [T100](T100.md) | bd-cart: file sources (folder, zip, chain) | 60 | 22k |
+| [T101](T101.md) | bd-cart: region building (interleave, ROM_CONTINUE) and CRC | 110 | 30k |
+| [T102](T102.md) | bd-cart: bd.toml and loading a complete game | 140 | 33k |
 
 ## P2 CPU R65C02
-| Carte | Titre | Lignes de code | Session estimée |
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T200](T200.md) | r65c02 : cœur, reset, décodage, adressage, chargements et rangements | 220 | 41k |
-| [T201](T201.md) | r65c02 : ALU (ADC/SBC binaire et décimal, logique, comparaisons, BIT) | 200 | 37k |
-| [T202](T202.md) | r65c02 : lecture-modification-écriture, TSB/TRB, RMB/SMB | 160 | 32k |
-| [T203](T203.md) | r65c02 : transferts, pile, drapeaux, NOP | 170 | 33k |
-| [T204](T204.md) | r65c02 : branchements, BRA, BBR/BBS, JMP, JSR/RTS | 170 | 33k |
-| [T205](T205.md) | r65c02 : interruptions, BRK, RTI, WAI, STP | 150 | 30k |
-| [T206](T206.md) | r65c02 : balayage des 254 codes et programmes de contrôle | 90 | 26k |
+| [T200](T200.md) | r65c02: core, reset, decode, addressing, loads and stores | 220 | 41k |
+| [T201](T201.md) | r65c02: ALU (binary and decimal ADC/SBC, logic, compares, BIT) | 200 | 37k |
+| [T202](T202.md) | r65c02: read-modify-write, TSB/TRB, RMB/SMB | 160 | 32k |
+| [T203](T203.md) | r65c02: transfers, stack, flags, NOP | 170 | 33k |
+| [T204](T204.md) | r65c02: branches, BRA, BBR/BBS, JMP, JSR/RTS | 170 | 33k |
+| [T205](T205.md) | r65c02: interrupts, BRK, RTI, WAI, STP | 150 | 30k |
+| [T206](T206.md) | r65c02: sweep of the 254 opcodes and check programs | 90 | 26k |
 
 ## P3 MCU i8751
-| Carte | Titre | Lignes de code | Session estimée |
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T300](T300.md) | bd-mcs51 : copie du cœur MCS-51 du System 16 | 25 | 20k |
-| [T301](T301.md) | bd-mcs51 : protocole dec0 (programme 8051 synthétique) et sauvegarde d'état | 120 | 29k |
+| [T300](T300.md) | bd-mcs51: copy of the System 16 MCS-51 core | 25 | 20k |
+| [T301](T301.md) | bd-mcs51: dec0 protocol (synthetic 8051 program) and save state | 120 | 29k |
 
-## P4 Puces son
-| Carte | Titre | Lignes de code | Session estimée |
+## P4 Sound chips
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T400](T400.md) | bd-oki : copie de cps-oki et vecteurs MAME | 15 | 19k |
-| [T401](T401.md) | bd-ym2203 : copie du moteur FM et SSG du NeoGeo | 20 | 20k |
-| [T402](T402.md) | bd-ym2203 : registres OPN (opn_registers_base<false>) | 90 | 30k |
-| [T403](T403.md) | bd-ym2203 : puce Ym2203, ClockedYm2203 et vecteurs ymfm | 230 | 45k |
-| [T404](T404.md) | bd-ym3812 : copie du moteur et registres OPL2 (opl_registers_base<2>) | 230 | 43k |
-| [T405](T405.md) | bd-ym3812 : moteur 2 opérateurs (OPL) | 200 | 42k |
-| [T406](T406.md) | bd-ym3812 : mode rythme et bruit | 170 | 35k |
-| [T407](T407.md) | bd-ym3812 : puce Ym3812, ClockedYm3812 et vecteurs ymfm | 160 | 34k |
+| [T400](T400.md) | bd-oki: copy of cps-oki and MAME vectors | 15 | 19k |
+| [T401](T401.md) | bd-ym2203: copy of the NeoGeo FM and SSG engine | 20 | 20k |
+| [T402](T402.md) | bd-ym2203: OPN registers (opn_registers_base<false>) | 90 | 30k |
+| [T403](T403.md) | bd-ym2203: Ym2203 chip, ClockedYm2203 and ymfm vectors | 230 | 45k |
+| [T404](T404.md) | bd-ym3812: engine copy and OPL2 registers (opl_registers_base<2>) | 230 | 43k |
+| [T405](T405.md) | bd-ym3812: 2-operator engine (OPL) | 200 | 42k |
+| [T406](T406.md) | bd-ym3812: rhythm mode and noise | 170 | 35k |
+| [T407](T407.md) | bd-ym3812: Ym3812 chip, ClockedYm3812 and ymfm vectors | 160 | 34k |
 
 ## P5 Bus
-| Carte | Titre | Lignes de code | Session estimée |
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T500](T500.md) | bd-bus : MainBus, mémoire et ports d'entrée | 200 | 37k |
-| [T501](T501.md) | bd-bus : registres BAC06, DMA, latch son, priorité, interruptions | 110 | 28k |
-| [T502](T502.md) | bd-bus : McuBus et registres MCU côté 68000 | 150 | 32k |
-| [T503](T503.md) | bd-bus : SoundHw et SoundBus (R65C02) | 130 | 28k |
-| [T504](T504.md) | bd-bus : mixage et avance des puces (advance_audio) | 140 | 30k |
+| [T500](T500.md) | bd-bus: MainBus, memory and input ports | 200 | 37k |
+| [T501](T501.md) | bd-bus: BAC06 registers, DMA, sound latch, priority, interrupts | 110 | 28k |
+| [T502](T502.md) | bd-bus: McuBus and MCU registers on the 68000 side | 150 | 32k |
+| [T503](T503.md) | bd-bus: SoundHw and SoundBus (R65C02) | 130 | 28k |
+| [T504](T504.md) | bd-bus: mixing and chip advance (advance_audio) | 140 | 30k |
 
-## P6 Vidéo
-| Carte | Titre | Lignes de code | Session estimée |
+## P6 Video
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T600](T600.md) | bd-gfx : décodage des caractères, tuiles et sprites | 110 | 27k |
-| [T601](T601.md) | bd-gfx : palette et vues (LineView, PfView) | 70 | 23k |
-| [T602](T602.md) | bd-gfx : BAC06, formes et numéro de case | 150 | 30k |
-| [T603](T603.md) | bd-gfx : ligne d'une carte BAC06 (défilement, rowscroll, colscroll, écran retourné) | 150 | 32k |
-| [T604](T604.md) | bd-gfx : sprites MXC06 | 160 | 32k |
-| [T605](T605.md) | bd-gfx : composition d'une ligne (render_line) | 170 | 32k |
+| [T600](T600.md) | bd-gfx: decoding of characters, tiles and sprites | 110 | 27k |
+| [T601](T601.md) | bd-gfx: palette and views (LineView, PfView) | 70 | 23k |
+| [T602](T602.md) | bd-gfx: BAC06, shapes and tile index | 150 | 30k |
+| [T603](T603.md) | bd-gfx: one line of a BAC06 map (scroll, rowscroll, colscroll, flipped screen) | 150 | 32k |
+| [T604](T604.md) | bd-gfx: MXC06 sprites | 160 | 32k |
+| [T605](T605.md) | bd-gfx: composition of a line (render_line) | 170 | 32k |
 
 ## P7 Machine
-| Carte | Titre | Lignes de code | Session estimée |
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T700](T700.md) | bd-core : Machine, reset et jeu synthétique | 190 | 37k |
-| [T701](T701.md) | bd-core : ordonnanceur (entrelacement des trois CPU, événement de ligne) | 170 | 35k |
-| [T702](T702.md) | bd-core : rendu des lignes et run_frame | 120 | 32k |
-| [T703](T703.md) | bd-core : son dans la machine (latch, NMI, IRQ des YM, audio) | 110 | 30k |
-| [T704](T704.md) | bd-core : sauvegarde et chargement d'état | 160 | 34k |
-| [T705](T705.md) | bd-core : accès de débogage et trace | 190 | 39k |
-| [T706](T706.md) | bd-core : démarrage sur la vraie ROM (journal MCU et trace) | 120 | 29k |
-| [T707](T707.md) | bd-testkit : comparaison avec les captures MAME (golden) | 90 | 26k |
+| [T700](T700.md) | bd-core: Machine, reset and synthetic game | 190 | 37k |
+| [T701](T701.md) | bd-core: scheduler (interleaving the three CPUs, line event) | 170 | 35k |
+| [T702](T702.md) | bd-core: line rendering and run_frame | 120 | 32k |
+| [T703](T703.md) | bd-core: sound in the machine (latch, NMI, YM IRQ, audio) | 110 | 30k |
+| [T704](T704.md) | bd-core: save and load state | 160 | 34k |
+| [T705](T705.md) | bd-core: debug access and trace | 190 | 39k |
+| [T706](T706.md) | bd-core: boot on the real ROM (MCU log and trace) | 120 | 29k |
+| [T707](T707.md) | bd-testkit: comparison with MAME captures (golden) | 90 | 26k |
 
-## P8 Frontal
-| Carte | Titre | Lignes de code | Session estimée |
+## P8 Frontend
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T800](T800.md) | bd-gui : carte JAMMA (BdBoard), entrées et informations | 150 | 36k |
-| [T801](T801.md) | bd-gui : pilote (catalogue, chargement, états) et programme | 120 | 32k |
-| [T802](T802.md) | bd-gui : vues de débogage (CPU, mémoire, vidéo) | 140 | 33k |
-| [T803](T803.md) | bd-gui : DIP, réglages, vérification manuelle du frontal | 70 | 24k |
+| [T800](T800.md) | bd-gui: JAMMA board (BdBoard), inputs and information | 150 | 36k |
+| [T801](T801.md) | bd-gui: driver (catalogue, loading, states) and program | 120 | 32k |
+| [T802](T802.md) | bd-gui: debug views (CPU, memory, video) | 140 | 33k |
+| [T803](T803.md) | bd-gui: DIPs, settings, manual check of the frontend | 70 | 24k |
 
-## P9 Finition
-| Carte | Titre | Lignes de code | Session estimée |
+## P9 Finishing
+| Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T900](T900.md) | Conformité : démonstration identique à MAME | 150 | 32k |
-| [T901](T901.md) | Performances et contrôle du son | 120 | 28k |
-| [T902](T902.md) | Clone drgninja, vies et écran retourné | 100 | 27k |
+| [T900](T900.md) | Accuracy: demo identical to MAME | 150 | 32k |
+| [T901](T901.md) | Performance and sound check | 120 | 28k |
+| [T902](T902.md) | drgninja clone, lives and flipped screen | 100 | 27k |
 
-Fin de chaque phase : revue par Claude (docs/REVIEW.md).
+End of each phase: review by Claude (docs/REVIEW.md).

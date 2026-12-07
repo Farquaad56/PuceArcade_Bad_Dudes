@@ -1,8 +1,8 @@
 [
  {
   "id": "T000",
-  "title": "T000 — Prise en main : gate verte, configuration, dépôt git",
-  "phase": "P0 Prise en main",
+  "title": "T000 — Getting started: green gate, configuration, git repository",
+  "phase": "P0 Getting started",
   "deps": [],
   "file": "tasks/T000.md",
   "assignee": "rust-dev",
@@ -10,8 +10,8 @@
  },
  {
   "id": "T100",
-  "title": "T100 — bd-cart : sources de fichiers (dossier, zip, chaîne)",
-  "phase": "P1 Cartouche",
+  "title": "T100 — bd-cart: file sources (folder, zip, chain)",
+  "phase": "P1 Cartridge",
   "deps": [
    "T000"
   ],
@@ -21,8 +21,8 @@
  },
  {
   "id": "T101",
-  "title": "T101 — bd-cart : construction des régions (entrelacement, ROM_CONTINUE) et CRC",
-  "phase": "P1 Cartouche",
+  "title": "T101 — bd-cart: region building (interleave, ROM_CONTINUE) and CRC",
+  "phase": "P1 Cartridge",
   "deps": [
    "T100"
   ],
@@ -32,8 +32,8 @@
  },
  {
   "id": "T102",
-  "title": "T102 — bd-cart : bd.toml et chargement d'un jeu complet",
-  "phase": "P1 Cartouche",
+  "title": "T102 — bd-cart: bd.toml and loading a complete game",
+  "phase": "P1 Cartridge",
   "deps": [
    "T101"
   ],
@@ -43,7 +43,7 @@
  },
  {
   "id": "T200",
-  "title": "T200 — r65c02 : cœur, reset, décodage, adressage, chargements et rangements",
+  "title": "T200 — r65c02: core, reset, decode, addressing, loads and stores",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T102"
@@ -54,7 +54,7 @@
  },
  {
   "id": "T201",
-  "title": "T201 — r65c02 : ALU (ADC/SBC binaire et décimal, logique, comparaisons, BIT)",
+  "title": "T201 — r65c02: ALU (binary and decimal ADC/SBC, logic, compares, BIT)",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T200"
@@ -65,7 +65,7 @@
  },
  {
   "id": "T202",
-  "title": "T202 — r65c02 : lecture-modification-écriture, TSB/TRB, RMB/SMB",
+  "title": "T202 — r65c02: read-modify-write, TSB/TRB, RMB/SMB",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T201"
@@ -76,7 +76,7 @@
  },
  {
   "id": "T203",
-  "title": "T203 — r65c02 : transferts, pile, drapeaux, NOP",
+  "title": "T203 — r65c02: transfers, stack, flags, NOP",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T202"
@@ -87,7 +87,7 @@
  },
  {
   "id": "T204",
-  "title": "T204 — r65c02 : branchements, BRA, BBR/BBS, JMP, JSR/RTS",
+  "title": "T204 — r65c02: branches, BRA, BBR/BBS, JMP, JSR/RTS",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T203"
@@ -98,7 +98,7 @@
  },
  {
   "id": "T205",
-  "title": "T205 — r65c02 : interruptions, BRK, RTI, WAI, STP",
+  "title": "T205 — r65c02: interrupts, BRK, RTI, WAI, STP",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T204"
@@ -109,7 +109,7 @@
  },
  {
   "id": "T206",
-  "title": "T206 — r65c02 : balayage des 254 codes et programmes de contrôle",
+  "title": "T206 — r65c02: sweep of the 254 opcodes and check programs",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T205"
@@ -120,7 +120,7 @@
  },
  {
   "id": "T300",
-  "title": "T300 — bd-mcs51 : copie du cœur MCS-51 du System 16",
+  "title": "T300 — bd-mcs51: copy of the System 16 MCS-51 core",
   "phase": "P3 MCU i8751",
   "deps": [
    "T206"
@@ -131,7 +131,7 @@
  },
  {
   "id": "T301",
-  "title": "T301 — bd-mcs51 : protocole dec0 (programme 8051 synthétique) et sauvegarde d'état",
+  "title": "T301 — bd-mcs51: dec0 protocol (synthetic 8051 program) and save state",
   "phase": "P3 MCU i8751",
   "deps": [
    "T300"
@@ -142,8 +142,8 @@
  },
  {
   "id": "T400",
-  "title": "T400 — bd-oki : copie de cps-oki et vecteurs MAME",
-  "phase": "P4 Puces son",
+  "title": "T400 — bd-oki: copy of cps-oki and MAME vectors",
+  "phase": "P4 Sound chips",
   "deps": [
    "T301"
   ],
@@ -153,8 +153,8 @@
  },
  {
   "id": "T401",
-  "title": "T401 — bd-ym2203 : copie du moteur FM et SSG du NeoGeo",
-  "phase": "P4 Puces son",
+  "title": "T401 — bd-ym2203: copy of the NeoGeo FM and SSG engine",
+  "phase": "P4 Sound chips",
   "deps": [
    "T400"
   ],
@@ -164,8 +164,8 @@
  },
  {
   "id": "T402",
-  "title": "T402 — bd-ym2203 : registres OPN (opn_registers_base<false>)",
-  "phase": "P4 Puces son",
+  "title": "T402 — bd-ym2203: OPN registers (opn_registers_base<false>)",
+  "phase": "P4 Sound chips",
   "deps": [
    "T401"
   ],
@@ -175,8 +175,8 @@
  },
  {
   "id": "T403",
-  "title": "T403 — bd-ym2203 : puce Ym2203, ClockedYm2203 et vecteurs ymfm",
-  "phase": "P4 Puces son",
+  "title": "T403 — bd-ym2203: Ym2203 chip, ClockedYm2203 and ymfm vectors",
+  "phase": "P4 Sound chips",
   "deps": [
    "T402"
   ],
@@ -186,8 +186,8 @@
  },
  {
   "id": "T404",
-  "title": "T404 — bd-ym3812 : copie du moteur et registres OPL2 (opl_registers_base<2>)",
-  "phase": "P4 Puces son",
+  "title": "T404 — bd-ym3812: engine copy and OPL2 registers (opl_registers_base<2>)",
+  "phase": "P4 Sound chips",
   "deps": [
    "T403"
   ],
@@ -197,8 +197,8 @@
  },
  {
   "id": "T405",
-  "title": "T405 — bd-ym3812 : moteur 2 opérateurs (OPL)",
-  "phase": "P4 Puces son",
+  "title": "T405 — bd-ym3812: 2-operator engine (OPL)",
+  "phase": "P4 Sound chips",
   "deps": [
    "T404"
   ],
@@ -208,8 +208,8 @@
  },
  {
   "id": "T406",
-  "title": "T406 — bd-ym3812 : mode rythme et bruit",
-  "phase": "P4 Puces son",
+  "title": "T406 — bd-ym3812: rhythm mode and noise",
+  "phase": "P4 Sound chips",
   "deps": [
    "T405"
   ],
@@ -219,8 +219,8 @@
  },
  {
   "id": "T407",
-  "title": "T407 — bd-ym3812 : puce Ym3812, ClockedYm3812 et vecteurs ymfm",
-  "phase": "P4 Puces son",
+  "title": "T407 — bd-ym3812: Ym3812 chip, ClockedYm3812 and ymfm vectors",
+  "phase": "P4 Sound chips",
   "deps": [
    "T406"
   ],
@@ -230,7 +230,7 @@
  },
  {
   "id": "T500",
-  "title": "T500 — bd-bus : MainBus, mémoire et ports d'entrée",
+  "title": "T500 — bd-bus: MainBus, memory and input ports",
   "phase": "P5 Bus",
   "deps": [
    "T407"
@@ -241,7 +241,7 @@
  },
  {
   "id": "T501",
-  "title": "T501 — bd-bus : registres BAC06, DMA, latch son, priorité, interruptions",
+  "title": "T501 — bd-bus: BAC06 registers, DMA, sound latch, priority, interrupts",
   "phase": "P5 Bus",
   "deps": [
    "T500"
@@ -252,7 +252,7 @@
  },
  {
   "id": "T502",
-  "title": "T502 — bd-bus : McuBus et registres MCU côté 68000",
+  "title": "T502 — bd-bus: McuBus and MCU registers on the 68000 side",
   "phase": "P5 Bus",
   "deps": [
    "T501"
@@ -263,7 +263,7 @@
  },
  {
   "id": "T503",
-  "title": "T503 — bd-bus : SoundHw et SoundBus (R65C02)",
+  "title": "T503 — bd-bus: SoundHw and SoundBus (R65C02)",
   "phase": "P5 Bus",
   "deps": [
    "T502"
@@ -274,7 +274,7 @@
  },
  {
   "id": "T504",
-  "title": "T504 — bd-bus : mixage et avance des puces (advance_audio)",
+  "title": "T504 — bd-bus: mixing and chip advance (advance_audio)",
   "phase": "P5 Bus",
   "deps": [
    "T503"
@@ -285,8 +285,8 @@
  },
  {
   "id": "T600",
-  "title": "T600 — bd-gfx : décodage des caractères, tuiles et sprites",
-  "phase": "P6 Vidéo",
+  "title": "T600 — bd-gfx: decoding of characters, tiles and sprites",
+  "phase": "P6 Video",
   "deps": [
    "T504"
   ],
@@ -296,8 +296,8 @@
  },
  {
   "id": "T601",
-  "title": "T601 — bd-gfx : palette et vues (LineView, PfView)",
-  "phase": "P6 Vidéo",
+  "title": "T601 — bd-gfx: palette and views (LineView, PfView)",
+  "phase": "P6 Video",
   "deps": [
    "T600"
   ],
@@ -307,8 +307,8 @@
  },
  {
   "id": "T602",
-  "title": "T602 — bd-gfx : BAC06, formes et numéro de case",
-  "phase": "P6 Vidéo",
+  "title": "T602 — bd-gfx: BAC06, shapes and tile index",
+  "phase": "P6 Video",
   "deps": [
    "T601"
   ],
@@ -318,8 +318,8 @@
  },
  {
   "id": "T603",
-  "title": "T603 — bd-gfx : ligne d'une carte BAC06 (défilement, rowscroll, colscroll, écran retourné)",
-  "phase": "P6 Vidéo",
+  "title": "T603 — bd-gfx: one line of a BAC06 map (scroll, rowscroll, colscroll, flipped screen)",
+  "phase": "P6 Video",
   "deps": [
    "T602"
   ],
@@ -329,8 +329,8 @@
  },
  {
   "id": "T604",
-  "title": "T604 — bd-gfx : sprites MXC06",
-  "phase": "P6 Vidéo",
+  "title": "T604 — bd-gfx: MXC06 sprites",
+  "phase": "P6 Video",
   "deps": [
    "T603"
   ],
@@ -340,8 +340,8 @@
  },
  {
   "id": "T605",
-  "title": "T605 — bd-gfx : composition d'une ligne (render_line)",
-  "phase": "P6 Vidéo",
+  "title": "T605 — bd-gfx: composition of a line (render_line)",
+  "phase": "P6 Video",
   "deps": [
    "T604"
   ],
@@ -351,7 +351,7 @@
  },
  {
   "id": "T700",
-  "title": "T700 — bd-core : Machine, reset et jeu synthétique",
+  "title": "T700 — bd-core: Machine, reset and synthetic game",
   "phase": "P7 Machine",
   "deps": [
    "T605"
@@ -362,7 +362,7 @@
  },
  {
   "id": "T701",
-  "title": "T701 — bd-core : ordonnanceur (entrelacement des trois CPU, événement de ligne)",
+  "title": "T701 — bd-core: scheduler (interleaving the three CPUs, line event)",
   "phase": "P7 Machine",
   "deps": [
    "T700"
@@ -373,7 +373,7 @@
  },
  {
   "id": "T702",
-  "title": "T702 — bd-core : rendu des lignes et run_frame",
+  "title": "T702 — bd-core: line rendering and run_frame",
   "phase": "P7 Machine",
   "deps": [
    "T701"
@@ -384,7 +384,7 @@
  },
  {
   "id": "T703",
-  "title": "T703 — bd-core : son dans la machine (latch, NMI, IRQ des YM, audio)",
+  "title": "T703 — bd-core: sound in the machine (latch, NMI, YM IRQ, audio)",
   "phase": "P7 Machine",
   "deps": [
    "T702"
@@ -395,7 +395,7 @@
  },
  {
   "id": "T704",
-  "title": "T704 — bd-core : sauvegarde et chargement d'état",
+  "title": "T704 — bd-core: save and load state",
   "phase": "P7 Machine",
   "deps": [
    "T703"
@@ -406,7 +406,7 @@
  },
  {
   "id": "T705",
-  "title": "T705 — bd-core : accès de débogage et trace",
+  "title": "T705 — bd-core: debug access and trace",
   "phase": "P7 Machine",
   "deps": [
    "T704"
@@ -417,7 +417,7 @@
  },
  {
   "id": "T706",
-  "title": "T706 — bd-core : démarrage sur la vraie ROM (journal MCU et trace)",
+  "title": "T706 — bd-core: boot on the real ROM (MCU log and trace)",
   "phase": "P7 Machine",
   "deps": [
    "T705"
@@ -428,7 +428,7 @@
  },
  {
   "id": "T707",
-  "title": "T707 — bd-testkit : comparaison avec les captures MAME (golden)",
+  "title": "T707 — bd-testkit: comparison with MAME captures (golden)",
   "phase": "P7 Machine",
   "deps": [
    "T706"
@@ -439,8 +439,8 @@
  },
  {
   "id": "T800",
-  "title": "T800 — bd-gui : carte JAMMA (BdBoard), entrées et informations",
-  "phase": "P8 Frontal",
+  "title": "T800 — bd-gui: JAMMA board (BdBoard), inputs and information",
+  "phase": "P8 Frontend",
   "deps": [
    "T707"
   ],
@@ -450,8 +450,8 @@
  },
  {
   "id": "T801",
-  "title": "T801 — bd-gui : pilote (catalogue, chargement, états) et programme",
-  "phase": "P8 Frontal",
+  "title": "T801 — bd-gui: driver (catalogue, loading, states) and program",
+  "phase": "P8 Frontend",
   "deps": [
    "T800"
   ],
@@ -461,8 +461,8 @@
  },
  {
   "id": "T802",
-  "title": "T802 — bd-gui : vues de débogage (CPU, mémoire, vidéo)",
-  "phase": "P8 Frontal",
+  "title": "T802 — bd-gui: debug views (CPU, memory, video)",
+  "phase": "P8 Frontend",
   "deps": [
    "T801"
   ],
@@ -472,8 +472,8 @@
  },
  {
   "id": "T803",
-  "title": "T803 — bd-gui : DIP, réglages, vérification manuelle du frontal",
-  "phase": "P8 Frontal",
+  "title": "T803 — bd-gui: DIPs, settings, manual check of the frontend",
+  "phase": "P8 Frontend",
   "deps": [
    "T802"
   ],
@@ -483,8 +483,8 @@
  },
  {
   "id": "T900",
-  "title": "T900 — Conformité : démonstration identique à MAME",
-  "phase": "P9 Finition",
+  "title": "T900 — Accuracy: demo identical to MAME",
+  "phase": "P9 Finishing",
   "deps": [
    "T803"
   ],
@@ -494,8 +494,8 @@
  },
  {
   "id": "T901",
-  "title": "T901 — Performances et contrôle du son",
-  "phase": "P9 Finition",
+  "title": "T901 — Performance and sound check",
+  "phase": "P9 Finishing",
   "deps": [
    "T900"
   ],
@@ -505,8 +505,8 @@
  },
  {
   "id": "T902",
-  "title": "T902 — Clone drgninja, vies et écran retourné",
-  "phase": "P9 Finition",
+  "title": "T902 — drgninja clone, lives and flipped screen",
+  "phase": "P9 Finishing",
   "deps": [
    "T901"
   ],
