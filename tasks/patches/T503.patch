@@ -1,0 +1,200 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index ca22204..864e493 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -466,6 +466,7 @@ dependencies = [
+  "bd-r65c02",
+  "bd-ym2203",
+  "bd-ym3812",
++ "bincode",
+  "puce-m68k",
+  "serde",
+ ]
+diff --git a/crates/bd-bus/Cargo.toml b/crates/bd-bus/Cargo.toml
+index 0b85cb5..b029e7d 100644
+--- a/crates/bd-bus/Cargo.toml
++++ b/crates/bd-bus/Cargo.toml
+@@ -13,3 +13,6 @@ bd-ym3812 = { path = "../bd-ym3812" }
+ bd-oki = { path = "../bd-oki" }
+ puce-m68k = { workspace = true }
+ serde = { workspace = true }
++
++[dev-dependencies]
++bincode = { workspace = true }
+diff --git a/crates/bd-bus/src/lib.rs b/crates/bd-bus/src/lib.rs
+index 27bf2c8..44224a5 100644
+--- a/crates/bd-bus/src/lib.rs
++++ b/crates/bd-bus/src/lib.rs
+@@ -4,7 +4,9 @@
+ pub mod hw;
+ pub mod main_bus;
+ pub mod mcu_bus;
++pub mod sound;
+ 
+ pub use hw::{Bac06, Hw};
+ pub use main_bus::{merge, MainBus};
+ pub use mcu_bus::McuBus;
++pub use sound::{Mixer, SoundBus, SoundHw};
+diff --git a/crates/bd-bus/src/sound.rs b/crates/bd-bus/src/sound.rs
+new file mode 100644
+index 0000000..d31f4b5
+--- /dev/null
++++ b/crates/bd-bus/src/sound.rs
+@@ -0,0 +1,157 @@
++//! Carte son : RAM, puces et bus du R65C02 (spec 03).
++
++use crate::hw::Hw;
++use bd_oki::Okim6295;
++use bd_ym2203::ClockedYm2203;
++use bd_ym3812::ClockedYm3812;
++use serde::{Deserialize, Serialize};
++
++/// Taille de la RAM du R65C02.
++pub const SOUND_RAM: usize = 0x800;
++
++/// Mixage (complété par la carte T504).
++#[derive(Clone, Debug, Default, Serialize, Deserialize)]
++pub struct Mixer {}
++
++/// Matériel de la carte son (hors latch, qui est dans `Hw`).
++#[derive(Serialize, Deserialize)]
++pub struct SoundHw {
++    pub ram: Vec<u8>,
++    pub ym2203: ClockedYm2203,
++    pub ym3812: ClockedYm3812,
++    /// La ROM de l'OKI n'est pas sérialisée : le chargement d'un état la remet.
++    pub oki: Okim6295,
++    pub mix: Mixer,
++}
++
++impl SoundHw {
++    /// `oki_rom` = région `oki`.
++    pub fn new(oki_rom: Vec<u8>) -> Self {
++        let mut oki = Okim6295::new(oki_rom);
++        oki.set_pin7(true);
++        Self {
++            ram: vec![0; SOUND_RAM],
++            ym2203: ClockedYm2203::new(),
++            ym3812: ClockedYm3812::new(),
++            oki,
++            mix: Mixer::default(),
++        }
++    }
++
++    /// Reset : RAM à 0, puces remises à zéro (le temps des puces continue).
++    pub fn reset(&mut self) {
++        self.ram.fill(0);
++        self.ym2203.reset();
++        self.ym3812.reset();
++        self.oki.reset();
++        self.oki.set_pin7(true);
++    }
++}
++
++/// Bus du R65C02 son.
++pub struct SoundBus<'a> {
++    pub hw: &'a mut Hw,
++    pub snd: &'a mut SoundHw,
++    /// Région `audiocpu` entière (0x10000 octets).
++    pub rom: &'a [u8],
++}
++
++impl bd_r65c02::Bus for SoundBus<'_> {
++    fn read(&mut self, addr: u16) -> u8 {
++        match addr {
++            0x0000..=0x07FF => self.snd.ram[addr as usize],
++            0x0800..=0x0801 => self.snd.ym2203.read(u32::from(addr & 1)),
++            0x1000..=0x1001 => self.snd.ym3812.read(u32::from(addr & 1)),
++            0x3000 => {
++                self.hw.sound_pending = false;
++                self.hw.sound_latch
++            }
++            0x3800 => self.snd.oki.read(),
++            0x8000..=0xFFFF => self.rom.get(addr as usize).copied().unwrap_or(0xFF),
++            _ => 0xFF,
++        }
++    }
++
++    fn write(&mut self, addr: u16, data: u8) {
++        match addr {
++            0x0000..=0x07FF => self.snd.ram[addr as usize] = data,
++            0x0800..=0x0801 => self.snd.ym2203.write(u32::from(addr & 1), data),
++            0x1000..=0x1001 => self.snd.ym3812.write(u32::from(addr & 1), data),
++            0x3800 => self.snd.oki.write(data),
++            _ => {}
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use bd_r65c02::Bus;
++
++    fn parts() -> (Hw, SoundHw, Vec<u8>) {
++        let mut rom = vec![0u8; 0x10000];
++        rom[0x8000] = 0xA9;
++        (Hw::new(), SoundHw::new(vec![0; 0x40000]), rom)
++    }
++
++    #[test]
++    fn ram_rom_and_unmapped() {
++        let (mut hw, mut snd, rom) = parts();
++        let mut bus = SoundBus {
++            hw: &mut hw,
++            snd: &mut snd,
++            rom: &rom,
++        };
++        bus.write(0x07FF, 0x11);
++        assert_eq!(bus.read(0x07FF), 0x11);
++        assert_eq!(bus.read(0x8000), 0xA9);
++        bus.write(0x8000, 0);
++        assert_eq!(bus.read(0x8000), 0xA9);
++        assert_eq!(bus.read(0x2000), 0xFF);
++        assert_eq!(bus.read(0x0802), 0xFF);
++    }
++
++    #[test]
++    fn latch_read_clears_pending() {
++        let (mut hw, mut snd, rom) = parts();
++        hw.sound_latch = 0x42;
++        hw.sound_pending = true;
++        let mut bus = SoundBus {
++            hw: &mut hw,
++            snd: &mut snd,
++            rom: &rom,
++        };
++        assert_eq!(bus.read(0x3000), 0x42);
++        assert!(!hw.sound_pending);
++    }
++
++    #[test]
++    fn chips_status_and_registers() {
++        let (mut hw, mut snd, rom) = parts();
++        let mut bus = SoundBus {
++            hw: &mut hw,
++            snd: &mut snd,
++            rom: &rom,
++        };
++        assert_eq!(bus.read(0x0800), 0x00);
++        assert_eq!(bus.read(0x1000), 0x06);
++        assert_eq!(bus.read(0x1001), 0xFF);
++        assert_eq!(bus.read(0x3800), 0xF0);
++        bus.write(0x0800, 0x07);
++        bus.write(0x0801, 0x3E);
++        bus.write(0x0800, 0x07);
++        assert_eq!(bus.read(0x0801), 0x3E);
++    }
++
++    #[test]
++    fn reset_clears_ram_and_state_round_trip() {
++        let (_, mut snd, _) = parts();
++        snd.ram[3] = 9;
++        snd.reset();
++        assert_eq!(snd.ram[3], 0);
++        let bytes = bincode::serialize(&snd).unwrap();
++        let back: SoundHw = bincode::deserialize(&bytes).unwrap();
++        assert_eq!(back.ram.len(), SOUND_RAM);
++        assert!(back.oki.rom.is_empty());
++    }
++}

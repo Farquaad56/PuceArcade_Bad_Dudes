@@ -1,0 +1,152 @@
+diff --git a/crates/bd-bus/src/main_bus.rs b/crates/bd-bus/src/main_bus.rs
+index d61d468..b16bd19 100644
+--- a/crates/bd-bus/src/main_bus.rs
++++ b/crates/bd-bus/src/main_bus.rs
+@@ -47,6 +47,22 @@ impl MainBus<'_> {
+         }
+     }
+ 
++    /// Registre de contrôle ou de défilement d'un BAC06 (écriture seule), ou `None`.
++    fn bac06_reg(&mut self, a: u32) -> Option<&mut u16> {
++        let (chip, off) = match a {
++            0x240000..=0x240017 => (0, a - 0x240000),
++            0x246000..=0x246017 => (1, a - 0x246000),
++            0x24C000..=0x24C017 => (2, a - 0x24C000),
++            _ => return None,
++        };
++        let pf = &mut self.hw.pf[chip];
++        match off {
++            0x00..=0x07 => Some(&mut pf.ctrl[(off / 2) as usize]),
++            0x10..=0x17 => Some(&mut pf.scroll[((off - 0x10) / 2) as usize]),
++            _ => None,
++        }
++    }
++
+     /// Lecture d'un mot (adresse 24 bits, paire).
+     pub fn read_word(&mut self, addr: u32) -> u16 {
+         let a = addr & 0xFF_FFFE;
+@@ -66,6 +82,7 @@ impl MainBus<'_> {
+             0x30C000 => hw.inputs.inputs,
+             0x30C002 => u16::from(hw.inputs.system & 0x7F) | if hw.vblank { 0x80 } else { 0 },
+             0x30C004 => hw.dips.dsw,
++            0x30C012 | 0x30C018 => 0,
+             _ => 0xFFFF,
+         }
+     }
+@@ -75,6 +92,24 @@ impl MainBus<'_> {
+         let a = addr & 0xFF_FFFE;
+         if let Some(w) = self.mem_word(a) {
+             *w = merge(*w, data, uds, lds);
++            return;
++        }
++        if let Some(r) = self.bac06_reg(a) {
++            *r = merge(*r, data, uds, lds);
++            return;
++        }
++        let hw = &mut *self.hw;
++        match a {
++            0x30C010 => hw.pri = merge(hw.pri, data, uds, lds),
++            0x30C012 => hw.sprite_buf.copy_from_slice(&hw.spriteram),
++            0x30C014 => {
++                if lds {
++                    hw.sound_latch = data as u8;
++                    hw.sound_pending = true;
++                }
++            }
++            0x30C018 => hw.main_irq6 = false,
++            _ => {}
+         }
+     }
+ }
+@@ -86,6 +121,22 @@ impl Bus for MainBus<'_> {
+     fn write(&mut self, addr: u32, _fc: u8, uds: bool, lds: bool, data: u16) {
+         self.write_word(addr, uds, lds, data);
+     }
++    fn ipl(&mut self) -> u8 {
++        if self.hw.main_irq6 {
++            6
++        } else if self.hw.main_irq5 {
++            5
++        } else {
++            0
++        }
++    }
++    fn int_ack(&mut self, level: u8) -> Option<u8> {
++        // niveau 5 en HOLD_LINE : baissé par l'acquittement ; autovecteur toujours
++        if level == 5 {
++            self.hw.main_irq5 = false;
++        }
++        None
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -184,4 +235,68 @@ mod tests {
+         assert_eq!(rd(&mut hw, &[], 0x30C006), 0xFFFF);
+         assert_eq!(rd(&mut hw, &[], 0x400000), 0xFFFF);
+     }
++
++    #[test]
++    fn bac06_registers() {
++        let mut hw = Hw::new();
++        wr(&mut hw, 0x240000, 0x0003);
++        assert_eq!(hw.pf[0].ctrl[0], 3);
++        wr(&mut hw, 0x246012, 0x0100);
++        assert_eq!(hw.pf[1].scroll[1], 0x100);
++        wr(&mut hw, 0x24C016, 5);
++        assert_eq!(hw.pf[2].scroll[3], 5);
++        assert_eq!(rd(&mut hw, &[], 0x240000), 0xFFFF);
++        wr(&mut hw, 0x240008, 9); // trou entre ctrl et scroll : ignoré
++        assert_eq!(hw.pf[0].ctrl, [3, 0, 0, 0]);
++        assert_eq!(hw.pf[0].scroll, [0; 4]);
++    }
++
++    #[test]
++    fn dma_latch_priority() {
++        let mut hw = Hw::new();
++        hw.spriteram[5] = 0x1234;
++        assert_eq!(rd(&mut hw, &[], 0x30C012), 0);
++        assert_eq!(hw.sprite_buf[5], 0);
++        wr(&mut hw, 0x30C012, 0);
++        assert_eq!(hw.sprite_buf[5], 0x1234);
++        wr(&mut hw, 0x30C014, 0x0042);
++        assert_eq!((hw.sound_latch, hw.sound_pending), (0x42, true));
++        hw.sound_pending = false;
++        MainBus {
++            hw: &mut hw,
++            rom: &[],
++        }
++        .write(0x30C014, 5, true, false, 0x7700);
++        assert_eq!((hw.sound_latch, hw.sound_pending), (0x42, false));
++        hw.pri = 0x1234;
++        MainBus {
++            hw: &mut hw,
++            rom: &[],
++        }
++        .write(0x30C011, 5, false, true, 0x0005);
++        assert_eq!(hw.pri, 0x1205);
++    }
++
++    #[test]
++    fn interrupt_levels() {
++        let mut hw = Hw::new();
++        hw.main_irq6 = true;
++        hw.main_irq5 = true;
++        assert_eq!(
++            MainBus {
++                hw: &mut hw,
++                rom: &[]
++            }
++            .ipl(),
++            6
++        );
++        wr(&mut hw, 0x30C018, 0);
++        let mut bus = MainBus {
++            hw: &mut hw,
++            rom: &[],
++        };
++        assert_eq!(bus.ipl(), 5);
++        assert_eq!(bus.int_ack(5), None);
++        assert_eq!(bus.ipl(), 0);
++    }
+ }

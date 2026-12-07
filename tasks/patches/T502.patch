@@ -1,0 +1,219 @@
+diff --git a/crates/bd-bus/src/lib.rs b/crates/bd-bus/src/lib.rs
+index 4e2490b..27bf2c8 100644
+--- a/crates/bd-bus/src/lib.rs
++++ b/crates/bd-bus/src/lib.rs
+@@ -3,6 +3,8 @@
+ 
+ pub mod hw;
+ pub mod main_bus;
++pub mod mcu_bus;
+ 
+ pub use hw::{Bac06, Hw};
+ pub use main_bus::{merge, MainBus};
++pub use mcu_bus::McuBus;
+diff --git a/crates/bd-bus/src/main_bus.rs b/crates/bd-bus/src/main_bus.rs
+index b16bd19..19565ab 100644
+--- a/crates/bd-bus/src/main_bus.rs
++++ b/crates/bd-bus/src/main_bus.rs
+@@ -82,6 +82,7 @@ impl MainBus<'_> {
+             0x30C000 => hw.inputs.inputs,
+             0x30C002 => u16::from(hw.inputs.system & 0x7F) | if hw.vblank { 0x80 } else { 0 },
+             0x30C004 => hw.dips.dsw,
++            0x30C008 => hw.i8751_return,
+             0x30C012 | 0x30C018 => 0,
+             _ => 0xFFFF,
+         }
+@@ -108,7 +109,17 @@ impl MainBus<'_> {
+                     hw.sound_pending = true;
+                 }
+             }
++            0x30C016 => {
++                hw.i8751_command = data;
++                if hw.mcu_ports[2] & 0x08 != 0 {
++                    hw.mcu_int1 = true;
++                }
++            }
+             0x30C018 => hw.main_irq6 = false,
++            0x30C01E => {
++                hw.i8751_return = 0;
++                hw.i8751_command = 0;
++            }
+             _ => {}
+         }
+     }
+@@ -299,4 +310,20 @@ mod tests {
+         assert_eq!(bus.int_ack(5), None);
+         assert_eq!(bus.ipl(), 0);
+     }
++
++    #[test]
++    fn mcu_registers() {
++        let mut hw = Hw::new();
++        wr(&mut hw, 0x30C016, 0x1234);
++        assert_eq!(hw.i8751_command, 0x1234);
++        assert!(hw.mcu_int1);
++        hw.mcu_int1 = false;
++        hw.mcu_ports[2] = 0xF7;
++        wr(&mut hw, 0x30C016, 0x0001);
++        assert!(!hw.mcu_int1);
++        hw.i8751_return = 0xED00;
++        assert_eq!(rd(&mut hw, &[], 0x30C008), 0xED00);
++        wr(&mut hw, 0x30C01E, 0);
++        assert_eq!((hw.i8751_command, hw.i8751_return), (0, 0));
++    }
+ }
+diff --git a/crates/bd-bus/src/mcu_bus.rs b/crates/bd-bus/src/mcu_bus.rs
+new file mode 100644
+index 0000000..1463bf3
+--- /dev/null
++++ b/crates/bd-bus/src/mcu_bus.rs
+@@ -0,0 +1,97 @@
++//! Bus de la MCU i8751 : ports P0..P3 câblés au 68000 (spec 02 §Côté MCU).
++
++use crate::hw::Hw;
++use bd_mcs51::Mcs51Io;
++
++pub struct McuBus<'a> {
++    pub hw: &'a mut Hw,
++}
++
++impl Mcs51Io for McuBus<'_> {
++    fn port_in(&mut self, port: usize) -> u8 {
++        // seul P0 est câblé en entrée (octets de la commande, choisis par P2 bits 4 et 5)
++        if port != 0 {
++            return 0xFF;
++        }
++        let hw = &*self.hw;
++        let mut r = 0xFF;
++        if hw.mcu_ports[2] & 0x10 == 0 {
++            r &= (hw.i8751_command >> 8) as u8;
++        }
++        if hw.mcu_ports[2] & 0x20 == 0 {
++            r &= hw.i8751_command as u8;
++        }
++        r
++    }
++
++    fn port_out(&mut self, port: usize, value: u8) {
++        let hw = &mut *self.hw;
++        if port != 2 {
++            hw.mcu_ports[port] = value;
++            return;
++        }
++        let old = hw.mcu_ports[2];
++        let fell = |bit: u8| old & bit != 0 && value & bit == 0;
++        let rose = |bit: u8| old & bit == 0 && value & bit != 0;
++        // 1. bit 2 : front descendant -> IRQ 5 du 68000
++        if fell(0x04) {
++            hw.main_irq5 = true;
++        }
++        // 2. bit 3 = 0 -> INT1 de la MCU retombe
++        if value & 0x08 == 0 {
++            hw.mcu_int1 = false;
++        }
++        // 3. bit 6 : front montant -> octet bas de la réponse
++        if rose(0x40) {
++            hw.i8751_return = (hw.i8751_return & 0xFF00) | u16::from(hw.mcu_ports[0]);
++        }
++        // 4. bit 7 : front montant -> octet haut de la réponse
++        if rose(0x80) {
++            hw.i8751_return = (hw.i8751_return & 0x00FF) | (u16::from(hw.mcu_ports[0]) << 8);
++        }
++        // 5. mémorise P2
++        hw.mcu_ports[2] = value;
++    }
++
++    fn xdata_read(&mut self, _addr: u16) -> u8 {
++        0xFF
++    }
++
++    fn xdata_write(&mut self, _addr: u16, _value: u8) {}
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn port_0_reads_command_bytes() {
++        let mut hw = Hw::new();
++        hw.i8751_command = 0x1234;
++        for (p2, want) in [(0xEFu8, 0x12u8), (0xDF, 0x34), (0xCF, 0x10), (0xFF, 0xFF)] {
++            hw.mcu_ports[2] = p2;
++            assert_eq!(McuBus { hw: &mut hw }.port_in(0), want, "P2 {p2:02x}");
++        }
++        assert_eq!(McuBus { hw: &mut hw }.port_in(1), 0xFF);
++    }
++
++    #[test]
++    fn port_2_edges() {
++        let mut hw = Hw::new();
++        McuBus { hw: &mut hw }.port_out(2, 0xFB);
++        assert!(hw.main_irq5);
++        hw.mcu_int1 = true;
++        McuBus { hw: &mut hw }.port_out(2, 0xF7);
++        assert!(!hw.mcu_int1);
++        let mut hw = Hw::new();
++        hw.mcu_ports[0] = 0x5A;
++        hw.mcu_ports[2] = 0xBF;
++        McuBus { hw: &mut hw }.port_out(2, 0xFF);
++        assert_eq!(hw.i8751_return, 0x005A);
++        hw.mcu_ports[2] = 0x7F;
++        McuBus { hw: &mut hw }.port_out(2, 0xFF);
++        assert_eq!(hw.i8751_return, 0x5A5A);
++        McuBus { hw: &mut hw }.port_out(1, 0x33);
++        assert_eq!(hw.mcu_ports[1], 0x33);
++    }
++}
+diff --git a/crates/bd-bus/tests/mcu_protocol.rs b/crates/bd-bus/tests/mcu_protocol.rs
+new file mode 100644
+index 0000000..59ceb6a
+--- /dev/null
++++ b/crates/bd-bus/tests/mcu_protocol.rs
+@@ -0,0 +1,46 @@
++//! Programme 8051 synthétique de bd-mcs51/tests/dec0_protocol.rs, exécuté à travers McuBus et MainBus (spec 02).
++use bd_bus::{Hw, MainBus, McuBus};
++use bd_mcs51::Mcs51;
++use puce_m68k::bus::Bus;
++
++fn program() -> Vec<u8> {
++    let mut rom = vec![0u8; 4096];
++    rom[0..3].copy_from_slice(&[0x02, 0x00, 0x30]);
++    let int1 = [
++        0x75, 0xA0, 0xE7, 0xE5, 0x80, 0xF4, 0xF5, 0x80, 0x75, 0xA0, 0x67, 0x75, 0xA0, 0xEF, 0x32,
++    ];
++    rom[0x13..0x13 + int1.len()].copy_from_slice(&int1);
++    rom[0x30..0x35].copy_from_slice(&[0x75, 0xA8, 0x84, 0x80, 0xFE]);
++    rom
++}
++
++fn run(mcu: &mut Mcs51, hw: &mut Hw, steps: usize) {
++    for _ in 0..steps {
++        mcu.set_int1(hw.mcu_int1);
++        mcu.step(&mut McuBus { hw });
++    }
++}
++
++#[test]
++fn command_through_main_bus_gets_reply() {
++    let mut hw = Hw::new();
++    let mut mcu = Mcs51::new(program());
++    run(&mut mcu, &mut hw, 10);
++    MainBus {
++        hw: &mut hw,
++        rom: &[],
++    }
++    .write(0x30C016, 5, true, true, 0x1234);
++    assert!(hw.mcu_int1);
++    run(&mut mcu, &mut hw, 50);
++    assert_eq!(
++        MainBus {
++            hw: &mut hw,
++            rom: &[]
++        }
++        .read(0x30C008, 5, true, true),
++        0xED00
++    );
++    assert!(!hw.mcu_int1);
++    assert!(!hw.main_irq5);
++}

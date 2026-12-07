@@ -1,0 +1,205 @@
+diff --git a/crates/bd-bus/src/lib.rs b/crates/bd-bus/src/lib.rs
+index dcc9b3a..4e2490b 100644
+--- a/crates/bd-bus/src/lib.rs
++++ b/crates/bd-bus/src/lib.rs
+@@ -2,5 +2,7 @@
+ #![forbid(unsafe_code)]
+ 
+ pub mod hw;
++pub mod main_bus;
+ 
+ pub use hw::{Bac06, Hw};
++pub use main_bus::{merge, MainBus};
+diff --git a/crates/bd-bus/src/main_bus.rs b/crates/bd-bus/src/main_bus.rs
+new file mode 100644
+index 0000000..d61d468
+--- /dev/null
++++ b/crates/bd-bus/src/main_bus.rs
+@@ -0,0 +1,187 @@
++//! Bus du 68000 principal (spec 01). Adresses sur 24 bits, mots big-endian ; UDS = bits 15-8, LDS = bits 7-0.
++//! Adresses non listées : lecture 0xFFFF, écriture ignorée.
++
++use crate::hw::Hw;
++use puce_m68k::bus::Bus;
++
++pub struct MainBus<'a> {
++    pub hw: &'a mut Hw,
++    pub rom: &'a [u8],
++}
++
++/// Combine un mot écrit avec l'ancien selon les octets sélectionnés (COMBINE_DATA de MAME).
++pub fn merge(old: u16, data: u16, uds: bool, lds: bool) -> u16 {
++    let mut mask = 0u16;
++    if uds {
++        mask |= 0xFF00;
++    }
++    if lds {
++        mask |= 0x00FF;
++    }
++    (old & !mask) | (data & mask)
++}
++
++impl MainBus<'_> {
++    /// Mot de mémoire lisible et inscriptible à l'adresse `a` (paire, 24 bits), ou `None`.
++    fn mem_word(&mut self, a: u32) -> Option<&mut u16> {
++        let hw = &mut *self.hw;
++        let w = |base: u32| ((a - base) / 2) as usize;
++        match a {
++            0x242000..=0x24207F => Some(&mut hw.pf[0].colscroll[w(0x242000)]),
++            0x242400..=0x2427FF => Some(&mut hw.pf[0].rowscroll[w(0x242400)]),
++            0x242800..=0x243FFF => Some(&mut hw.robo_ram[w(0x242800)]),
++            0x244000..=0x245FFF => Some(&mut hw.pf[0].vram[w(0x244000)]),
++            0x248000..=0x24807F => Some(&mut hw.pf[1].colscroll[w(0x248000)]),
++            0x248400..=0x2487FF => Some(&mut hw.pf[1].rowscroll[w(0x248400)]),
++            0x24A000..=0x24A7FF => Some(&mut hw.pf[1].vram[w(0x24A000)]),
++            0x24C800..=0x24C87F => Some(&mut hw.pf[2].colscroll[w(0x24C800)]),
++            0x24CC00..=0x24CFFF => Some(&mut hw.pf[2].rowscroll[w(0x24CC00)]),
++            0x24D000..=0x24D7FF => Some(&mut hw.pf[2].vram[w(0x24D000)]),
++            0x310000..=0x3107FF => Some(&mut hw.palette[w(0x310000)]),
++            0x314000..=0x3147FF => Some(&mut hw.palette_ext[w(0x314000)]),
++            0x318000..=0x31BFFF => Some(&mut hw.ram[w(0x318000)]),
++            0x31C000..=0x31C7FF => Some(&mut hw.spriteram[w(0x31C000)]),
++            0xFF8000..=0xFFBFFF => Some(&mut hw.ram[w(0xFF8000)]),
++            0xFFC000..=0xFFC7FF => Some(&mut hw.spriteram[w(0xFFC000)]),
++            _ => None,
++        }
++    }
++
++    /// Lecture d'un mot (adresse 24 bits, paire).
++    pub fn read_word(&mut self, addr: u32) -> u16 {
++        let a = addr & 0xFF_FFFE;
++        if a < 0x060000 {
++            let i = a as usize;
++            return match (self.rom.get(i), self.rom.get(i + 1)) {
++                (Some(&h), Some(&l)) => u16::from_be_bytes([h, l]),
++                _ => 0xFFFF,
++            };
++        }
++        if let Some(w) = self.mem_word(a) {
++            return *w;
++        }
++        let hw = &*self.hw;
++        match a {
++            0x300000 | 0x300008 => 0,
++            0x30C000 => hw.inputs.inputs,
++            0x30C002 => u16::from(hw.inputs.system & 0x7F) | if hw.vblank { 0x80 } else { 0 },
++            0x30C004 => hw.dips.dsw,
++            _ => 0xFFFF,
++        }
++    }
++
++    /// Écriture d'un mot (seuls les octets sélectionnés changent).
++    pub fn write_word(&mut self, addr: u32, uds: bool, lds: bool, data: u16) {
++        let a = addr & 0xFF_FFFE;
++        if let Some(w) = self.mem_word(a) {
++            *w = merge(*w, data, uds, lds);
++        }
++    }
++}
++
++impl Bus for MainBus<'_> {
++    fn read(&mut self, addr: u32, _fc: u8, _uds: bool, _lds: bool) -> u16 {
++        self.read_word(addr)
++    }
++    fn write(&mut self, addr: u32, _fc: u8, uds: bool, lds: bool, data: u16) {
++        self.write_word(addr, uds, lds, data);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn rom() -> Vec<u8> {
++        let mut r = vec![0u8; 0x60000];
++        r[0] = 0x12;
++        r[1] = 0x34;
++        r
++    }
++
++    fn rd(hw: &mut Hw, rom: &[u8], a: u32) -> u16 {
++        MainBus { hw, rom }.read(a, 5, true, true)
++    }
++
++    fn wr(hw: &mut Hw, a: u32, d: u16) {
++        MainBus { hw, rom: &[] }.write(a, 5, true, true, d);
++    }
++
++    #[test]
++    fn merge_selects_bytes() {
++        assert_eq!(merge(0x1234, 0xABCD, true, true), 0xABCD);
++        assert_eq!(merge(0x1234, 0xABCD, true, false), 0xAB34);
++        assert_eq!(merge(0x1234, 0xABCD, false, true), 0x12CD);
++    }
++
++    #[test]
++    fn rom_reads() {
++        let (mut hw, rom) = (Hw::new(), rom());
++        assert_eq!(rd(&mut hw, &rom, 0x000000), 0x1234);
++        assert_eq!(rd(&mut hw, &rom, 0x000001), 0x1234);
++        assert_eq!(rd(&mut hw, &rom, 0x060000), 0xFFFF);
++        assert_eq!(rd(&mut hw, &[0x56], 0x000000), 0xFFFF);
++        wr(&mut hw, 0x000000, 0);
++        assert_eq!(rd(&mut hw, &rom, 0x000000), 0x1234);
++    }
++
++    #[test]
++    fn ram_and_mirrors() {
++        let mut hw = Hw::new();
++        wr(&mut hw, 0xFF8000, 0xBEEF);
++        assert_eq!(rd(&mut hw, &[], 0x318000), 0xBEEF);
++        assert_eq!(hw.ram[0], 0xBEEF);
++        wr(&mut hw, 0xFF8002, 0x1234);
++        MainBus {
++            hw: &mut hw,
++            rom: &[],
++        }
++        .write(0xFF8003, 5, false, true, 0x00AB);
++        assert_eq!(hw.ram[1], 0x12AB);
++        wr(&mut hw, 0x310002, 0x3412);
++        assert_eq!(hw.palette[1], 0x3412);
++        wr(&mut hw, 0x314002, 0x0056);
++        assert_eq!(hw.palette_ext[1], 0x0056);
++        wr(&mut hw, 0x31C000, 0x8001);
++        assert_eq!(hw.spriteram[0], 0x8001);
++        assert_eq!(rd(&mut hw, &[], 0xFFC000), 0x8001);
++        wr(&mut hw, 0x243FFE, 0x0042);
++        assert_eq!(hw.robo_ram[0xBFF], 0x0042);
++        // 24 bits : 0x01FF8000 est 0xFF8000
++        assert_eq!(rd(&mut hw, &[], 0x01FF8000), 0xBEEF);
++    }
++
++    #[test]
++    fn bac06_memories() {
++        let mut hw = Hw::new();
++        wr(&mut hw, 0x24A7FE, 7);
++        assert_eq!(hw.pf[1].vram[0x3FF], 7);
++        wr(&mut hw, 0x248400, 9);
++        assert_eq!(hw.pf[1].rowscroll[0], 9);
++        wr(&mut hw, 0x24C87E, 3);
++        assert_eq!(hw.pf[2].colscroll[0x3F], 3);
++        wr(&mut hw, 0x245FFE, 1);
++        assert_eq!(hw.pf[0].vram[0xFFF], 1);
++        wr(&mut hw, 0x24D000, 5);
++        assert_eq!(hw.pf[2].vram[0], 5);
++        assert_eq!(rd(&mut hw, &[], 0x24D000), 5);
++    }
++
++    #[test]
++    fn input_ports() {
++        let mut hw = Hw::new();
++        hw.inputs.inputs = 0xFFEF;
++        assert_eq!(rd(&mut hw, &[], 0x30C000), 0xFFEF);
++        hw.inputs.system = 0x7F;
++        hw.vblank = true;
++        assert_eq!(rd(&mut hw, &[], 0x30C002), 0x00FF);
++        hw.vblank = false;
++        assert_eq!(rd(&mut hw, &[], 0x30C002), 0x007F);
++        hw.dips.dsw = 0x7FFF;
++        assert_eq!(rd(&mut hw, &[], 0x30C004), 0x7FFF);
++        assert_eq!(rd(&mut hw, &[], 0x300000), 0);
++        assert_eq!(rd(&mut hw, &[], 0x300008), 0);
++        assert_eq!(rd(&mut hw, &[], 0x30C006), 0xFFFF);
++        assert_eq!(rd(&mut hw, &[], 0x400000), 0xFFFF);
++    }
++}

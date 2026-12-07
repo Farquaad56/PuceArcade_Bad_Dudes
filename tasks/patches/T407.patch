@@ -1,8 +1,8 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 13c3a01..66f37a1 100644
+index 2685f57..ca22204 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -565,6 +565,7 @@ dependencies = [
+@@ -567,6 +567,7 @@ dependencies = [
  name = "bd-ym3812"
  version = "0.1.0"
  dependencies = [

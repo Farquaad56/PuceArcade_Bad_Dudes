@@ -49,11 +49,11 @@
 ## P5 Bus
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T500](T500.md) | bd-bus: MainBus, memory and input ports | 200 | 37k |
-| [T501](T501.md) | bd-bus: BAC06 registers, DMA, sound latch, priority, interrupts | 110 | 28k |
-| [T502](T502.md) | bd-bus: McuBus and MCU registers on the 68000 side | 150 | 32k |
-| [T503](T503.md) | bd-bus: SoundHw and SoundBus (R65C02) | 130 | 28k |
-| [T504](T504.md) | bd-bus: mixing and chip advance (advance_audio) | 140 | 30k |
+| [T500](T500.md) | bd-bus: MainBus, memory and input ports | 0 | 12k |
+| [T501](T501.md) | bd-bus: BAC06 registers, DMA, sound latch, priority, interrupts | 0 | 12k |
+| [T502](T502.md) | bd-bus: McuBus and MCU registers on the 68000 side | 0 | 12k |
+| [T503](T503.md) | bd-bus: SoundHw and SoundBus (R65C02) | 0 | 12k |
+| [T504](T504.md) | bd-bus: mixing and chip advance (advance_audio) | 0 | 12k |
 
 ## P6 Video
 | Card | Title | Lines of code | Estimated session |
