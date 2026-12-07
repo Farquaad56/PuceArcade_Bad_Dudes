@@ -10,8 +10,11 @@ Architecture, algorithmes, constantes, interfaces, valeurs de test et commandes 
 1. Lire la fin de `docs/STATE.md` (15 dernières lignes) puis UNE carte `tasks/Txxx.md`. Lire seulement sa section « À lire ».
 2. Première sous-tâche non cochée. Test d'abord (il doit échouer), puis code.
 3. Test ciblé, puis `powershell scripts/gate.ps1`.
-4. Cocher la sous-tâche, commit `Txxx.n: message`.
-5. Fin de carte : STATE.md (fait / piège / suite, 5 lignes au plus), `tasks/board.json` -> `done`.
+4. Commit `Txxx.n: message` (le commit vaut coche : ne pas éditer la carte).
+5. Fin de carte : STATE.md (fait / piège / suite, 5 lignes au plus), puis rendre la main à Hermes (il suit l'état des cartes).
+   Ne JAMAIS modifier `tasks/` (board.json, INDEX.md, cartes) : c'est l'outil de Claude.
+6. Ne créer ou modifier QUE les fichiers de la section « Fichiers à créer / modifier ». Aucun fichier de brouillon dans le dépôt
+   (sorties de commandes : `out/`, ignoré par git).
 
 ## Budget de contexte (135k)
 - Une carte = une session neuve. L'en-tête donne le budget estimé (cible ≤ 60k).
