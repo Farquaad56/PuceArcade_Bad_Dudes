@@ -77,7 +77,10 @@ fn check_case(line: &str) -> Result<(), String> {
 }
 
 fn cases() -> String {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests-data/r65c02/instr.txt");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests-data/r65c02/instr.txt"
+    );
     std::fs::read_to_string(path).expect("tests-data/r65c02/instr.txt")
 }
 
@@ -86,7 +89,10 @@ pub fn run_opcodes(codes: &[&str]) {
     let text = cases();
     let mut n = 0;
     for code in codes {
-        assert!(*code != "cb" && *code != "db", "CB et DB sont hors vecteurs (spec 10)");
+        assert!(
+            *code != "cb" && *code != "db",
+            "CB et DB sont hors vecteurs (spec 10)"
+        );
         for line in text.lines().filter(|l| l.starts_with(&format!("{code} "))) {
             if let Err(e) = check_case(line) {
                 panic!("{e}");
