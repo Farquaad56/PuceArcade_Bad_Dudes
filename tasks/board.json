@@ -164,7 +164,7 @@
  },
  {
   "id": "T301",
-  "title": "T301 — bd-mcs51: dec0 protocol (synthetic 8051 program) and save state",
+  "title": "T301 — bd-mcs51: dec0 protocol test (synthetic 8051 program) and save state",
   "phase": "P3 MCU i8751",
   "deps": [
    "T300"

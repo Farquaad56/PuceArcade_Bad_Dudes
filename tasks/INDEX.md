@@ -30,13 +30,13 @@
 ## P3 MCU i8751
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T300](T300.md) | bd-mcs51: copy of the System 16 MCS-51 core | 25 | 20k |
-| [T301](T301.md) | bd-mcs51: dec0 protocol (synthetic 8051 program) and save state | 120 | 29k |
+| [T300](T300.md) | bd-mcs51: copy of the System 16 MCS-51 core | 0 | 15k |
+| [T301](T301.md) | bd-mcs51: dec0 protocol test (synthetic 8051 program) and save state | 0 | 17k |
 
 ## P4 Sound chips
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T400](T400.md) | bd-oki: copy of cps-oki and MAME vectors | 15 | 19k |
+| [T400](T400.md) | bd-oki: copy of cps-oki and MAME vectors | 0 | 15k |
 | [T401](T401.md) | bd-ym2203: copy of the NeoGeo FM and SSG engine | 20 | 20k |
 | [T402](T402.md) | bd-ym2203: OPN registers (opn_registers_base<false>) | 90 | 30k |
 | [T403](T403.md) | bd-ym2203: Ym2203 chip, ClockedYm2203 and ymfm vectors | 230 | 45k |
