@@ -8,7 +8,7 @@ Architecture, algorithmes, constantes, interfaces, valeurs de test et commandes 
 
 ## Boucle de travail
 1. Lire la fin de `docs/STATE.md` (15 dernières lignes) puis UNE carte `tasks/Txxx.md`. Lire seulement sa section « À lire ».
-2. Première sous-tâche non cochée. Test d'abord (il doit échouer), puis code.
+2. Première sous-tâche sans commit `Txxx.n` (`git log --oneline -20`). Test d'abord (il doit échouer), puis code.
 3. Test ciblé, puis `powershell scripts/gate.ps1`.
 4. Commit `Txxx.n: message` (le commit vaut coche : ne pas éditer la carte).
 5. Fin de carte : STATE.md (fait / piège / suite, 5 lignes au plus), puis rendre la main à Hermes (il suit l'état des cartes).
