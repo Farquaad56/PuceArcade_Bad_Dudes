@@ -1,0 +1,135 @@
+diff --git a/crates/bd-gfx/src/decode.rs b/crates/bd-gfx/src/decode.rs
+new file mode 100644
+index 0000000..abe328f
+--- /dev/null
++++ b/crates/bd-gfx/src/decode.rs
+@@ -0,0 +1,118 @@
++//! Décodage des graphismes en un octet par pixel (spec 04 §Décodage).
++
++/// Graphismes décodés : un octet (pen 0-15) par pixel.
++/// Élément `n`, pixel `(x, y)` : indice `n * 64 + y * 8 + x` (8x8) ou `n * 256 + y * 16 + x` (16x16).
++#[derive(Clone, Debug, Default)]
++pub struct GfxSet {
++    pub chars: Vec<u8>,
++    pub tiles1: Vec<u8>,
++    pub tiles2: Vec<u8>,
++    pub sprites: Vec<u8>,
++}
++
++impl GfxSet {
++    /// Décode les quatre régions (`char`, `tiles1`, `tiles2`, `sprites`).
++    pub fn decode(chars: &[u8], tiles1: &[u8], tiles2: &[u8], sprites: &[u8]) -> GfxSet {
++        GfxSet {
++            chars: decode_8x8(chars),
++            tiles1: decode_16x16(tiles1),
++            tiles2: decode_16x16(tiles2),
++            sprites: decode_16x16(sprites),
++        }
++    }
++}
++
++/// Caractères 8x8 : pen bit 3 = quart 0, bit 2 = quart 2, bit 1 = quart 1, bit 0 = quart 3.
++pub fn decode_8x8(src: &[u8]) -> Vec<u8> {
++    let q = src.len() / 4;
++    let count = q / 8;
++    // (quart, bit du pen)
++    let planes = [(0, 8u8), (2, 4), (1, 2), (3, 1)];
++    let mut out = vec![0u8; count * 64];
++    for c in 0..count {
++        for y in 0..8 {
++            for (quarter, bit) in planes {
++                let byte = src[quarter * q + 8 * c + y];
++                for x in 0..8 {
++                    if byte & (0x80 >> x) != 0 {
++                        out[c * 64 + y * 8 + x] |= bit;
++                    }
++                }
++            }
++        }
++    }
++    out
++}
++
++/// Tuiles et sprites 16x16 : pen bit 3 = quart 1, bit 2 = quart 3, bit 1 = quart 0, bit 0 = quart 2.
++/// Ligne `y` : pixels 0-7 = octet `32 * t + 16 + y`, pixels 8-15 = octet `32 * t + y`.
++pub fn decode_16x16(src: &[u8]) -> Vec<u8> {
++    let q = src.len() / 4;
++    let count = q / 32;
++    let planes = [(1, 8u8), (3, 4), (0, 2), (2, 1)];
++    let mut out = vec![0u8; count * 256];
++    for t in 0..count {
++        for y in 0..16 {
++            for (quarter, bit) in planes {
++                let base = quarter * q + 32 * t;
++                let halves = [src[base + 16 + y], src[base + y]];
++                for x in 0..16 {
++                    if halves[x / 8] & (0x80 >> (x & 7)) != 0 {
++                        out[t * 256 + y * 16 + x] |= bit;
++                    }
++                }
++            }
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn char_with(i: usize, v: u8) -> Vec<u8> {
++        let mut s = vec![0u8; 0x10000];
++        s[i] = v;
++        decode_8x8(&s)
++    }
++
++    fn tile_with(len: usize, i: usize, v: u8) -> Vec<u8> {
++        let mut s = vec![0u8; len];
++        s[i] = v;
++        decode_16x16(&s)
++    }
++
++    #[test]
++    fn decode_chars() {
++        assert_eq!(char_with(0, 0x80)[0], 8);
++        assert_eq!(char_with(0x4000, 0x80)[0], 2);
++        assert_eq!(char_with(0x8000, 0x80)[0], 4);
++        assert_eq!(char_with(0xC000, 0x01)[7], 1);
++        let c = char_with(8 * 5 + 3, 0x40);
++        assert_eq!(c[5 * 64 + 3 * 8 + 1], 8);
++        assert_eq!(c.iter().filter(|&&p| p != 0).count(), 1);
++        assert_eq!(c.len(), 2048 * 64);
++    }
++
++    #[test]
++    fn decode_tiles() {
++        assert_eq!(tile_with(0x40000, 0x10010, 0x80)[0], 8);
++        assert_eq!(tile_with(0x40000, 0x10000, 0x80)[8], 8);
++        assert_eq!(tile_with(0x40000, 0x30010, 0x80)[0], 4);
++        assert_eq!(tile_with(0x40000, 0x10, 0x80)[0], 2);
++        assert_eq!(tile_with(0x40000, 0x20010, 0x80)[0], 1);
++        let s = tile_with(0x80000, 0x7FFF7, 0x01);
++        assert_eq!(s[4095 * 256 + 7 * 16 + 7], 4);
++        assert_eq!(s.len(), 4096 * 256);
++    }
++
++    #[test]
++    fn decode_set() {
++        let g = GfxSet::decode(&[0; 0x10000], &[0; 0x40000], &[0; 0x20000], &[0; 0x80000]);
++        assert_eq!(g.chars.len() / 64, 2048);
++        assert_eq!(g.tiles1.len() / 256, 2048);
++        assert_eq!(g.tiles2.len() / 256, 1024);
++        assert_eq!(g.sprites.len() / 256, 4096);
++    }
++}
+diff --git a/crates/bd-gfx/src/lib.rs b/crates/bd-gfx/src/lib.rs
+index 341b8c4..8b79ce0 100644
+--- a/crates/bd-gfx/src/lib.rs
++++ b/crates/bd-gfx/src/lib.rs
+@@ -1,2 +1,6 @@
+ //! bd-gfx : décodage et rendu d'une ligne (fonctions pures). spec: docs/spec/04-video.md. Cartes T600-T605.
+ #![forbid(unsafe_code)]
++
++pub mod decode;
++
++pub use decode::GfxSet;

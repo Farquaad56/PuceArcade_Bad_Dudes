@@ -1,0 +1,169 @@
+diff --git a/crates/bd-gfx/src/bac06.rs b/crates/bd-gfx/src/bac06.rs
+index 579123a..cd1f261 100644
+--- a/crates/bd-gfx/src/bac06.rs
++++ b/crates/bd-gfx/src/bac06.rs
+@@ -1,5 +1,7 @@
+ //! BAC06 : formes de carte, numéro de case, pixel de la carte (spec 04 §BAC06).
+ 
++use crate::view::PfView;
++
+ /// Taille de la carte en pixels (largeur, hauteur) ; la forme 3 vaut la forme 1.
+ /// (8x8 : 128x32, 64x64, 32x128 tuiles ; 16x16 : 64x16, 32x32, 16x64 tuiles : mêmes tailles en pixels.)
+ pub fn map_size(wide16: bool, shape: u16) -> (usize, usize) {
+@@ -54,6 +56,58 @@ pub fn map_pixel(
+     (pen, colour)
+ }
+ 
++/// Ligne écran `y` (8..248) d'une puce BAC06 : (pen, couleur) des 256 pixels (custom_tilemap_draw de MAME).
++#[allow(clippy::too_many_arguments)]
++pub fn draw_pf_line(
++    gfx: &[u8],
++    elem: usize,
++    n: usize,
++    wide16: bool,
++    pf: &PfView,
++    flip: bool,
++    y: usize,
++    out: &mut [(u8, u8); 256],
++) {
++    let shape = pf.ctrl[3] & 3;
++    let (w, h) = map_size(wide16, shape);
++    let (w, h) = (w as i32, h as i32);
++    let ctrl0 = pf.ctrl[0];
++    let scrollx = if ctrl0 & 2 == 0 {
++        -i32::from(pf.scroll[0]) - 0x100
++    } else {
++        i32::from(pf.scroll[0])
++    };
++    let scrolly = i32::from(pf.scroll[1]);
++    let row_scroll = ctrl0 & 4 != 0;
++    let col_scroll = ctrl0 & 8 != 0;
++    let rs = u32::from(pf.scroll[3] & 0xF);
++    let cs = u32::from(pf.scroll[2] & 0xF);
++    let src_y = if flip { (h - 256) - scrolly } else { scrolly } + y as i32;
++    let mut src_x = scrollx;
++    if row_scroll {
++        let i = ((src_y >> rs) & (0x1FF >> rs)) as usize;
++        src_x += i32::from(pf.rowscroll.get(i).copied().unwrap_or(0));
++    }
++    if flip {
++        src_x = (w - 256) - src_x;
++    }
++    for o in out.iter_mut() {
++        let mut col_off = 0;
++        if col_scroll {
++            let i = (((src_x >> 3) >> cs) & (0x3F >> cs)) as usize;
++            col_off = i32::from(pf.colscroll.get(i).copied().unwrap_or(0));
++        }
++        let mut py = ((src_y + col_off) & (h - 1)) as usize;
++        let mut px = (src_x & (w - 1)) as usize;
++        if flip {
++            px = w as usize - 1 - px;
++            py = h as usize - 1 - py;
++        }
++        *o = map_pixel(gfx, elem, n, pf.vram, wide16, ctrl0, shape, px, py);
++        src_x += 1;
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -97,4 +151,97 @@ mod tests {
+         vram[0] = 0x5013;
+         assert_eq!(map_pixel(&gfx, 256, 16, &vram, true, 2, 1, 2, 1), (9, 5));
+     }
++
++    fn line_gfx() -> Vec<u8> {
++        let mut g = vec![0u8; 2048 * 256];
++        for t in 0..2048 {
++            g[t * 256..(t + 1) * 256].fill((t & 15) as u8);
++        }
++        g
++    }
++
++    fn line(gfx: &[u8], pf: &PfView, flip: bool, y: usize) -> [(u8, u8); 256] {
++        let mut out = [(0u8, 0u8); 256];
++        draw_pf_line(gfx, 256, 2048, true, pf, flip, y, &mut out);
++        out
++    }
++
++    #[test]
++    fn plain_scroll() {
++        let gfx = line_gfx();
++        let vram: Vec<u16> = (0..0x400).collect();
++        let rows = vec![0u16; 0x200];
++        let cols = vec![0u16; 0x40];
++        let mut pf = PfView {
++            ctrl: [2, 0, 0, 1],
++            scroll: [0; 4],
++            vram: &vram,
++            rowscroll: &rows,
++            colscroll: &cols,
++        };
++        let o = line(&gfx, &pf, false, 8);
++        assert_eq!(o[0].0, 0);
++        assert_eq!(o[16].0, 1);
++        pf.scroll[0] = 16;
++        assert_eq!(line(&gfx, &pf, false, 8)[0].0, 1);
++        pf.scroll = [0, 8, 0, 0];
++        let o = line(&gfx, &pf, false, 8);
++        assert_eq!(o[0].0, 0);
++        assert_eq!(o[16].0, 1);
++        assert_eq!(o[16], (1, 0));
++    }
++
++    #[test]
++    fn row_and_column_scroll() {
++        let gfx = line_gfx();
++        let vram: Vec<u16> = (0..0x400).collect();
++        let mut rows = vec![0u16; 0x200];
++        rows[8] = 32;
++        let mut cols = vec![0u16; 0x40];
++        cols[0] = 16;
++        let pf = PfView {
++            ctrl: [0x06, 0, 0, 1],
++            scroll: [0; 4],
++            vram: &vram,
++            rowscroll: &rows,
++            colscroll: &cols,
++        };
++        assert_eq!(line(&gfx, &pf, false, 8)[0].0, 2);
++        let pf = PfView {
++            ctrl: [0x0A, 0, 0, 1],
++            ..pf
++        };
++        assert_eq!(line(&gfx, &pf, false, 8)[0].0, 0);
++        let mut cols2 = cols.clone();
++        cols2[2] = 16;
++        let pf = PfView {
++            colscroll: &cols2,
++            ..pf
++        };
++        let o = line(&gfx, &pf, false, 8);
++        assert_eq!(o[16].0, 1);
++        assert_eq!(o[8].0, 0);
++    }
++
++    #[test]
++    fn flipped_screen() {
++        let gfx = line_gfx();
++        let mut vram = vec![0u16; 0x400];
++        // map pixel (255, 247): col 15, row 15 -> case 15 + 15 * 16 = 255
++        vram[255] = 0x2007;
++        let rows = vec![0u16; 0x200];
++        let cols = vec![0u16; 0x40];
++        let pf = PfView {
++            ctrl: [2, 0, 0, 1],
++            scroll: [0; 4],
++            vram: &vram,
++            rowscroll: &rows,
++            colscroll: &cols,
++        };
++        let o = line(&gfx, &pf, true, 8);
++        assert_eq!(o[0], (7, 2));
++        assert_eq!(o[1], (7, 2));
++        assert_eq!(o[15], (7, 2));
++        assert_eq!(o[16], (0, 0));
++    }
+ }

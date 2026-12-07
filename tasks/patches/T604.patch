@@ -1,0 +1,209 @@
+diff --git a/crates/bd-gfx/src/lib.rs b/crates/bd-gfx/src/lib.rs
+index 02a1a1d..e806ba7 100644
+--- a/crates/bd-gfx/src/lib.rs
++++ b/crates/bd-gfx/src/lib.rs
+@@ -4,6 +4,7 @@
+ pub mod bac06;
+ pub mod decode;
+ pub mod palette;
++pub mod sprites;
+ pub mod view;
+ 
+ pub use decode::GfxSet;
+diff --git a/crates/bd-gfx/src/sprites.rs b/crates/bd-gfx/src/sprites.rs
+new file mode 100644
+index 0000000..220ea95
+--- /dev/null
++++ b/crates/bd-gfx/src/sprites.rs
+@@ -0,0 +1,191 @@
++//! Sprites MXC06 (spec 04 §Sprites) : une ligne écran à la fois.
++
++/// Nombre de sprites 16x16 décodés.
++pub const SPRITE_COUNT: usize = 4096;
++
++/// Ligne écran `y` des sprites de `buf` (`sprite_buf`, 0x400 mots) : écrit (pen, couleur) des pixels de pen non nul ;
++/// les sprites suivants recouvrent les précédents. `gfx` = sprites décodés (256 octets par tuile).
++pub fn draw_sprite_line(
++    gfx: &[u8],
++    buf: &[u16],
++    flip: bool,
++    frame: u64,
++    y: usize,
++    out: &mut [(u8, u8); 256],
++) {
++    let size = buf.len().min(0x400);
++    let line = y as i32;
++    let mut offs = 0;
++    while offs + 2 < size {
++        let d0 = buf[offs];
++        let d2 = buf[offs + 2];
++        if d0 & 0x8000 == 0 {
++            offs += 4;
++            continue;
++        }
++        let colour = (d2 >> 12) as u8;
++        let flash = d2 & 0x800 != 0;
++        let mut flipx = d0 & 0x2000 != 0;
++        let parent_flipy = d0 & 0x4000 != 0;
++        let mut flipy = parent_flipy;
++        let h = 1i32 << ((d0 >> 11) & 3);
++        let w = 1i32 << ((d0 >> 9) & 3);
++        let mut sx = i32::from(d2 & 0x1FF);
++        let mut sy = i32::from(d0 & 0x1FF);
++        if sx >= 256 {
++            sx -= 512;
++        }
++        if sy >= 256 {
++            sy -= 512;
++        }
++        sx = 240 - sx;
++        sy = 240 - sy;
++        let mult;
++        if flip {
++            sx = 240 - sx;
++            sy = 240 - sy;
++            flipx = !flipx;
++            flipy = !flipy;
++            mult = 16;
++        } else {
++            mult = -16;
++        }
++        for x in 0..w {
++            if offs + 1 < size {
++                let mut code = i32::from(buf[offs + 1] & 0x1FFF) & !(h - 1);
++                let incy = if parent_flipy {
++                    -1
++                } else {
++                    code += h - 1;
++                    1
++                };
++                if !flash || frame & 1 == 1 {
++                    for yy in 0..h {
++                        let tile = (code - yy * incy).rem_euclid(SPRITE_COUNT as i32) as usize;
++                        let tx = sx + mult * x;
++                        let ty = sy + mult * yy;
++                        if line >= ty && line < ty + 16 {
++                            let mut row = (line - ty) as usize;
++                            if flipy {
++                                row = 15 - row;
++                            }
++                            draw_row(gfx, tile, row, flipx, tx, colour, out);
++                        }
++                    }
++                }
++            }
++            offs += 4;
++        }
++    }
++}
++
++fn draw_row(
++    gfx: &[u8],
++    tile: usize,
++    row: usize,
++    flipx: bool,
++    tx: i32,
++    colour: u8,
++    out: &mut [(u8, u8); 256],
++) {
++    let base = tile * 256 + row * 16;
++    for px in 0..16 {
++        let x = tx + px;
++        if !(0..256).contains(&x) {
++            continue;
++        }
++        let col = if flipx { 15 - px } else { px } as usize;
++        let pen = gfx[base + col];
++        if pen != 0 {
++            out[x as usize] = (pen, colour);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn gfx() -> Vec<u8> {
++        let mut g = vec![0u8; SPRITE_COUNT * 256];
++        for t in 0..SPRITE_COUNT {
++            g[t * 256..(t + 1) * 256].fill((t & 7) as u8 + 1);
++        }
++        g[0x30 * 256..0x30 * 256 + 16].fill(1);
++        g[0x30 * 256 + 15] = 7;
++        g
++    }
++
++    fn line(g: &[u8], buf: &[u16], flip: bool, frame: u64, y: usize) -> [(u8, u8); 256] {
++        let mut out = [(0u8, 0u8); 256];
++        draw_sprite_line(g, buf, flip, frame, y, &mut out);
++        out
++    }
++
++    fn buf(entries: &[[u16; 3]]) -> Vec<u16> {
++        let mut b = vec![0u16; 0x400];
++        for (i, e) in entries.iter().enumerate() {
++            b[i * 4..i * 4 + 3].copy_from_slice(e);
++        }
++        b
++    }
++
++    #[test]
++    fn single_tile() {
++        let g = gfx();
++        let b = buf(&[[0x808C, 0x0010, 0x30C8]]);
++        let o = line(&g, &b, false, 0, 100);
++        assert!(o[40..56].iter().all(|&p| p == (1, 3)));
++        assert_eq!(o[39], (0, 0));
++        assert_eq!(o[56], (0, 0));
++        assert_eq!(line(&g, &b, false, 0, 115)[40], (1, 3));
++        assert_eq!(line(&g, &b, false, 0, 116)[40], (0, 0));
++        assert_eq!(line(&g, &b, false, 0, 99)[40], (0, 0));
++        let inactive = buf(&[[0x008C, 0x0010, 0x30C8]]);
++        assert_eq!(line(&g, &inactive, false, 0, 100)[40], (0, 0));
++    }
++
++    #[test]
++    fn height_width_flips() {
++        let g = gfx();
++        // h = 2 : tuile 0x11 en sy = 100, tuile 0x10 en sy = 84
++        let b = buf(&[[0x888C, 0x0010, 0x30C8]]);
++        assert_eq!(line(&g, &b, false, 0, 100)[40], (2, 3));
++        assert_eq!(line(&g, &b, false, 0, 84)[40], (1, 3));
++        assert_eq!(line(&g, &b, false, 0, 116)[40], (0, 0));
++        // h = 2 et flipy : tuile 0x10 en sy = 100, 0x11 en sy = 84
++        let b = buf(&[[0xC88C, 0x0010, 0x30C8]]);
++        assert_eq!(line(&g, &b, false, 0, 100)[40], (1, 3));
++        assert_eq!(line(&g, &b, false, 0, 84)[40], (2, 3));
++        // w = 2 : la 2e colonne (d1 de l'entrée 1) en sx = 24
++        let b = buf(&[[0x828C, 0x0010, 0x30C8], [0, 0x0013, 0]]);
++        let o = line(&g, &b, false, 0, 100);
++        assert_eq!(o[40], (1, 3));
++        assert_eq!(o[24], (4, 3));
++        assert_eq!(o[23], (0, 0));
++        // flipx : le 7 (x = 15 de la ligne 0 de la tuile 0x30) en x = 40
++        let b = buf(&[[0xA08C, 0x0030, 0x30C8]]);
++        let o = line(&g, &b, false, 0, 100);
++        assert_eq!(o[40], (7, 3));
++        assert_eq!(o[55], (1, 3));
++        let b = buf(&[[0x808C, 0x0030, 0x30C8]]);
++        assert_eq!(line(&g, &b, false, 0, 100)[55], (7, 3));
++    }
++
++    #[test]
++    fn flashing_overlap_and_flip_screen() {
++        let g = gfx();
++        let b = buf(&[[0x808C, 0x0010, 0x38C8]]);
++        assert_eq!(line(&g, &b, false, 0, 100)[40], (0, 0));
++        assert_eq!(line(&g, &b, false, 1, 100)[40], (1, 3));
++        let b = buf(&[[0x808C, 0x0010, 0x30C8], [0x808C, 0x0010, 0x50C8]]);
++        assert_eq!(line(&g, &b, false, 0, 100)[40], (1, 5));
++        let b = buf(&[[0x808C, 0x0010, 0x30C8]]);
++        let o = line(&g, &b, true, 0, 140);
++        assert!(o[200..216].iter().all(|&p| p == (1, 3)));
++        assert_eq!(o[199], (0, 0));
++        let b = buf(&[[0x808C, 0x0030, 0x30C8]]);
++        assert_eq!(line(&g, &b, true, 0, 155)[200], (7, 3));
++        assert_eq!(line(&g, &b, true, 0, 140)[200], (1, 3));
++    }
++}

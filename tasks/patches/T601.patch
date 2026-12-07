@@ -1,0 +1,100 @@
+diff --git a/crates/bd-gfx/src/lib.rs b/crates/bd-gfx/src/lib.rs
+index 8b79ce0..2b255b0 100644
+--- a/crates/bd-gfx/src/lib.rs
++++ b/crates/bd-gfx/src/lib.rs
+@@ -2,5 +2,8 @@
+ #![forbid(unsafe_code)]
+ 
+ pub mod decode;
++pub mod palette;
++pub mod view;
+ 
+ pub use decode::GfxSet;
++pub use view::{LineView, PfView, LAYER_ALL, LAYER_PF1, LAYER_PF2, LAYER_SPRITES, LAYER_TEXT};
+diff --git a/crates/bd-gfx/src/palette.rs b/crates/bd-gfx/src/palette.rs
+new file mode 100644
+index 0000000..f42eb7f
+--- /dev/null
++++ b/crates/bd-gfx/src/palette.rs
+@@ -0,0 +1,30 @@
++//! Palette (spec 04 §Palette).
++
++pub const BASE_TEXT: usize = 0;
++pub const BASE_SPRITES: usize = 256;
++pub const BASE_TILES1: usize = 512;
++pub const BASE_TILES2: usize = 768;
++
++/// Couleur `i` en `0x00RRGGBB` : R = `palette[i] & 0xFF`, G = `palette[i] >> 8`, B = `palette_ext[i] & 0xFF`.
++pub fn rgb(palette: &[u16], palette_ext: &[u16], i: usize) -> u32 {
++    let r = u32::from(palette[i] & 0xFF);
++    let g = u32::from(palette[i] >> 8);
++    let b = u32::from(palette_ext[i] & 0xFF);
++    (r << 16) | (g << 8) | b
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn rgb_channels() {
++        let mut pal = vec![0u16; 1024];
++        let mut ext = vec![0u16; 1024];
++        pal[3] = 0x3412;
++        ext[3] = 0x0056;
++        assert_eq!(rgb(&pal, &ext, 3), 0x123456);
++        ext[0] = 0xFF00;
++        assert_eq!(rgb(&pal, &ext, 0), 0);
++    }
++}
+diff --git a/crates/bd-gfx/src/view.rs b/crates/bd-gfx/src/view.rs
+new file mode 100644
+index 0000000..de17d2c
+--- /dev/null
++++ b/crates/bd-gfx/src/view.rs
+@@ -0,0 +1,45 @@
++//! Vues passées par la machine au rendu (ARCHITECTURE §bd-gfx).
++
++/// Une puce BAC06 : registres et mémoires.
++#[derive(Clone, Copy, Debug)]
++pub struct PfView<'a> {
++    pub ctrl: [u16; 4],
++    pub scroll: [u16; 4],
++    pub vram: &'a [u16],
++    pub rowscroll: &'a [u16],
++    pub colscroll: &'a [u16],
++}
++
++/// Tout ce qu'il faut pour composer une ligne.
++#[derive(Clone, Copy, Debug)]
++pub struct LineView<'a> {
++    pub palette: &'a [u16],
++    pub palette_ext: &'a [u16],
++    /// 0 = texte 8x8, 1 = tiles1, 2 = tiles2.
++    pub pf: [PfView<'a>; 3],
++    /// `sprite_buf` (0x400 mots).
++    pub sprites: &'a [u16],
++    pub pri: u16,
++    pub flip: bool,
++    pub frame: u64,
++}
++
++pub const LAYER_TEXT: u32 = 1;
++pub const LAYER_PF1: u32 = 2;
++pub const LAYER_PF2: u32 = 4;
++pub const LAYER_SPRITES: u32 = 8;
++pub const LAYER_ALL: u32 = 15;
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn layer_constants() {
++        assert_eq!(
++            LAYER_ALL,
++            LAYER_TEXT | LAYER_PF1 | LAYER_PF2 | LAYER_SPRITES
++        );
++        assert_eq!(LAYER_ALL, 15);
++    }
++}

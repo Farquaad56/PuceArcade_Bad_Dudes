@@ -1,0 +1,247 @@
+diff --git a/crates/bd-gfx/src/lib.rs b/crates/bd-gfx/src/lib.rs
+index e806ba7..bdca626 100644
+--- a/crates/bd-gfx/src/lib.rs
++++ b/crates/bd-gfx/src/lib.rs
+@@ -4,8 +4,10 @@
+ pub mod bac06;
+ pub mod decode;
+ pub mod palette;
++pub mod render;
+ pub mod sprites;
+ pub mod view;
+ 
+ pub use decode::GfxSet;
++pub use render::render_line;
+ pub use view::{LineView, PfView, LAYER_ALL, LAYER_PF1, LAYER_PF2, LAYER_SPRITES, LAYER_TEXT};
+diff --git a/crates/bd-gfx/src/render.rs b/crates/bd-gfx/src/render.rs
+new file mode 100644
+index 0000000..6495b4a
+--- /dev/null
++++ b/crates/bd-gfx/src/render.rs
+@@ -0,0 +1,226 @@
++//! Composition d'une ligne (spec 04 §Composition, screen_update_baddudes de MAME).
++
++use crate::bac06::draw_pf_line;
++use crate::decode::GfxSet;
++use crate::palette::{rgb, BASE_SPRITES, BASE_TEXT, BASE_TILES1, BASE_TILES2};
++use crate::sprites::draw_sprite_line;
++use crate::view::{LineView, LAYER_PF1, LAYER_PF2, LAYER_SPRITES, LAYER_TEXT};
++
++/// Pixel de la couche L0 d'une puce 16x16 : couleur >= 8 et pen 8-15.
++fn is_l0(p: (u8, u8)) -> bool {
++    p.1 >= 8 && p.0 >= 8
++}
++
++/// Compose la ligne écran `y` (8..248) dans `out` (256 pixels `0x00RRGGBB`).
++pub fn render_line(gfx: &GfxSet, v: &LineView, y: usize, layers: u32, out: &mut [u32]) {
++    let col = |i: usize| rgb(v.palette, v.palette_ext, i);
++    let px = |base: usize, p: (u8, u8)| col(base + 16 * usize::from(p.1) + usize::from(p.0));
++
++    // Lignes des puces 1 et 2 (16x16) : indice 1 = tiles1, 2 = tiles2.
++    let mut pf = [[(0u8, 0u8); 256]; 3];
++    draw_pf_line(
++        &gfx.tiles1,
++        256,
++        gfx.tiles1.len() / 256,
++        true,
++        &v.pf[1],
++        v.flip,
++        y,
++        &mut pf[1],
++    );
++    draw_pf_line(
++        &gfx.tiles2,
++        256,
++        gfx.tiles2.len() / 256,
++        true,
++        &v.pf[2],
++        v.flip,
++        y,
++        &mut pf[2],
++    );
++    let base = [BASE_TEXT, BASE_TILES1, BASE_TILES2];
++    let mask = [LAYER_TEXT, LAYER_PF1, LAYER_PF2];
++    let (fg, bg) = if v.pri & 1 != 0 { (1, 2) } else { (2, 1) };
++    let bg_on = layers & mask[bg] != 0;
++    let fg_on = layers & mask[fg] != 0;
++
++    // 1. bg opaque
++    for x in 0..256 {
++        out[x] = if bg_on {
++            px(base[bg], pf[bg][x])
++        } else {
++            col(0)
++        };
++    }
++    // 2. fg : L0 ou L1 (pen non nul)
++    if fg_on {
++        for x in 0..256 {
++            if pf[fg][x].0 != 0 {
++                out[x] = px(base[fg], pf[fg][x]);
++            }
++        }
++    }
++    // 3. bg : L0 seulement
++    if v.pri & 2 != 0 && bg_on {
++        for x in 0..256 {
++            if is_l0(pf[bg][x]) {
++                out[x] = px(base[bg], pf[bg][x]);
++            }
++        }
++    }
++    // 4. sprites
++    if layers & LAYER_SPRITES != 0 {
++        let mut spr = [(0u8, 0u8); 256];
++        draw_sprite_line(&gfx.sprites, v.sprites, v.flip, v.frame, y, &mut spr);
++        for x in 0..256 {
++            if spr[x].0 != 0 {
++                out[x] = px(BASE_SPRITES, spr[x]);
++            }
++        }
++    }
++    // 5. fg : L0 seulement
++    if v.pri & 4 != 0 && fg_on {
++        for x in 0..256 {
++            if is_l0(pf[fg][x]) {
++                out[x] = px(base[fg], pf[fg][x]);
++            }
++        }
++    }
++    // 6. texte (puce 0, 8x8)
++    if layers & LAYER_TEXT != 0 {
++        let mut text = [(0u8, 0u8); 256];
++        draw_pf_line(
++            &gfx.chars,
++            64,
++            gfx.chars.len() / 64,
++            false,
++            &v.pf[0],
++            v.flip,
++            y,
++            &mut text,
++        );
++        for x in 0..256 {
++            if text[x].0 != 0 {
++                out[x] = px(BASE_TEXT, text[x]);
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::view::{PfView, LAYER_ALL};
++
++    struct Mem {
++        pal: Vec<u16>,
++        ext: Vec<u16>,
++        vram: [Vec<u16>; 3],
++        rows: Vec<u16>,
++        cols: Vec<u16>,
++        spr: Vec<u16>,
++    }
++
++    fn mem() -> Mem {
++        Mem {
++            pal: (0..1024u16).collect(),
++            ext: vec![0; 1024],
++            vram: [vec![0; 0x1000], vec![0; 0x400], vec![0; 0x400]],
++            rows: vec![0; 0x200],
++            cols: vec![0; 0x40],
++            spr: vec![0; 0x400],
++        }
++    }
++
++    fn id(i: u32) -> u32 {
++        ((i & 0xFF) << 16) | ((i >> 8) << 8)
++    }
++
++    /// Tuile 1 de chaque région : pen `pen` partout ; tuile 0 : pen 0.
++    fn gfx(text_pen: u8, t1_pen: u8, t2_pen: u8, spr_pen: u8) -> GfxSet {
++        let mut g = GfxSet {
++            chars: vec![0; 2048 * 64],
++            tiles1: vec![0; 2048 * 256],
++            tiles2: vec![0; 1024 * 256],
++            sprites: vec![0; 4096 * 256],
++        };
++        g.chars[64..128].fill(text_pen);
++        g.tiles1[256..512].fill(t1_pen);
++        g.tiles2[256..512].fill(t2_pen);
++        g.sprites[256..512].fill(spr_pen);
++        g
++    }
++
++    fn render(g: &GfxSet, m: &Mem, pri: u16, layers: u32) -> Vec<u32> {
++        let pf = |i: usize| PfView {
++            ctrl: [2, 0, 0, 1],
++            scroll: [0; 4],
++            vram: &m.vram[i],
++            rowscroll: &m.rows,
++            colscroll: &m.cols,
++        };
++        let v = LineView {
++            palette: &m.pal,
++            palette_ext: &m.ext,
++            pf: [pf(0), pf(1), pf(2)],
++            sprites: &m.spr,
++            pri,
++            flip: false,
++            frame: 0,
++        };
++        let mut out = vec![0u32; 256];
++        render_line(g, &v, 100, layers, &mut out);
++        out
++    }
++
++    #[test]
++    fn background_choice() {
++        assert_eq!(id(768 + 128 + 9), 0x89_0300);
++        let g = gfx(0, 0, 0, 0);
++        let m = mem();
++        assert!(render(&g, &m, 0, LAYER_ALL).iter().all(|&p| p == id(512)));
++        assert!(render(&g, &m, 1, LAYER_ALL).iter().all(|&p| p == id(768)));
++        assert!(render(&g, &m, 0, LAYER_ALL & !LAYER_PF1)
++            .iter()
++            .all(|&p| p == id(0)));
++    }
++
++    #[test]
++    fn sprites_and_foreground_priority() {
++        let g = gfx(0, 0, 9, 1);
++        let mut m = mem();
++        m.vram[2].fill(0x8001); // tiles2 : tuile 1, couleur 8 -> pen 9 = L0
++        m.spr[0..3].copy_from_slice(&[0x808C, 0x0001, 0x00C8]); // sprite pen 1, couleur 0, x 40..56, lignes 100..116
++        let o = render(&g, &m, 0, LAYER_ALL);
++        assert_eq!(o[40], id(257));
++        assert_eq!(o[0], id(768 + 128 + 9));
++        let o = render(&g, &m, 4, LAYER_ALL);
++        assert_eq!(o[40], id(768 + 128 + 9));
++        let o = render(&g, &m, 0, LAYER_ALL & !LAYER_SPRITES);
++        assert_eq!(o[40], id(768 + 128 + 9));
++    }
++
++    #[test]
++    fn background_l0_over_foreground() {
++        let g = gfx(0, 9, 1, 0);
++        let mut m = mem();
++        m.vram[1].fill(0x8001); // tiles1 (bg) : pen 9, couleur 8
++        m.vram[2].fill(0x0001); // tiles2 (fg) : pen 1, couleur 0
++        assert_eq!(render(&g, &m, 0, LAYER_ALL)[0], id(768 + 1));
++        assert_eq!(render(&g, &m, 2, LAYER_ALL)[0], id(512 + 128 + 9));
++    }
++
++    #[test]
++    fn text_on_top() {
++        let g = gfx(3, 0, 9, 1);
++        let mut m = mem();
++        m.vram[0].fill(0x2001); // texte : pen 3, couleur 2
++        m.vram[2].fill(0x8001);
++        m.spr[0..3].copy_from_slice(&[0x808C, 0x0001, 0x00C8]);
++        let o = render(&g, &m, 4, LAYER_ALL);
++        assert_eq!(o[0], id(35));
++        assert_eq!(o[40], id(35));
++        let o = render(&g, &m, 4, LAYER_ALL & !LAYER_TEXT);
++        assert_eq!(o[0], id(768 + 128 + 9));
++    }
++}

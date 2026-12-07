@@ -58,12 +58,12 @@
 ## P6 Video
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T600](T600.md) | bd-gfx: decoding of characters, tiles and sprites | 110 | 27k |
-| [T601](T601.md) | bd-gfx: palette and views (LineView, PfView) | 70 | 23k |
-| [T602](T602.md) | bd-gfx: BAC06, shapes and tile index | 150 | 30k |
-| [T603](T603.md) | bd-gfx: one line of a BAC06 map (scroll, rowscroll, colscroll, flipped screen) | 150 | 32k |
-| [T604](T604.md) | bd-gfx: MXC06 sprites | 160 | 32k |
-| [T605](T605.md) | bd-gfx: composition of a line (render_line) | 170 | 32k |
+| [T600](T600.md) | bd-gfx: decoding of characters, tiles and sprites | 0 | 12k |
+| [T601](T601.md) | bd-gfx: palette and views (LineView, PfView) | 0 | 12k |
+| [T602](T602.md) | bd-gfx: BAC06, shapes and tile index | 0 | 12k |
+| [T603](T603.md) | bd-gfx: one line of a BAC06 map (scroll, rowscroll, colscroll, flipped screen) | 0 | 12k |
+| [T604](T604.md) | bd-gfx: MXC06 sprites | 0 | 12k |
+| [T605](T605.md) | bd-gfx: composition of a line (render_line) | 0 | 12k |
 
 ## P7 Machine
 | Card | Title | Lines of code | Estimated session |
