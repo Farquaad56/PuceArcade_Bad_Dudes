@@ -197,7 +197,7 @@
  },
  {
   "id": "T402",
-  "title": "T402 — bd-ym2203: OPN registers (opn_registers_base<false>)",
+  "title": "T402 — bd-ym2203: OPN registers (opn_registers_base<false>) and OPN tests",
   "phase": "P4 Sound chips",
   "deps": [
    "T401"
@@ -208,7 +208,7 @@
  },
  {
   "id": "T403",
-  "title": "T403 — bd-ym2203: Ym2203 chip, ClockedYm2203 and ymfm vectors",
+  "title": "T403 — bd-ym2203: YM2203 SSG resampler and Ym2203 chip",
   "phase": "P4 Sound chips",
   "deps": [
    "T402"
@@ -218,11 +218,22 @@
   "status": "todo"
  },
  {
+  "id": "T403b",
+  "title": "T403b — bd-ym2203: ClockedYm2203 and ymfm vectors",
+  "phase": "P4 Sound chips",
+  "deps": [
+   "T403"
+  ],
+  "file": "tasks/T403b.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
   "id": "T404",
   "title": "T404 — bd-ym3812: engine copy and OPL2 registers (opl_registers_base<2>)",
   "phase": "P4 Sound chips",
   "deps": [
-   "T403"
+   "T403b"
   ],
   "file": "tasks/T404.md",
   "assignee": "rust-dev",

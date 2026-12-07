@@ -37,9 +37,10 @@
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
 | [T400](T400.md) | bd-oki: copy of cps-oki and MAME vectors | 0 | 15k |
-| [T401](T401.md) | bd-ym2203: copy of the NeoGeo FM and SSG engine | 20 | 20k |
-| [T402](T402.md) | bd-ym2203: OPN registers (opn_registers_base<false>) | 90 | 30k |
-| [T403](T403.md) | bd-ym2203: Ym2203 chip, ClockedYm2203 and ymfm vectors | 230 | 45k |
+| [T401](T401.md) | bd-ym2203: copy of the NeoGeo FM and SSG engine | 0 | 15k |
+| [T402](T402.md) | bd-ym2203: OPN registers (opn_registers_base<false>) and OPN tests | 0 | 32k |
+| [T403](T403.md) | bd-ym2203: YM2203 SSG resampler and Ym2203 chip | 0 | 28k |
+| [T403b](T403b.md) | bd-ym2203: ClockedYm2203 and ymfm vectors | 0 | 23k |
 | [T404](T404.md) | bd-ym3812: engine copy and OPL2 registers (opl_registers_base<2>) | 230 | 43k |
 | [T405](T405.md) | bd-ym3812: 2-operator engine (OPL) | 200 | 42k |
 | [T406](T406.md) | bd-ym3812: rhythm mode and noise | 170 | 35k |
