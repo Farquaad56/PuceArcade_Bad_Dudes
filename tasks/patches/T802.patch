@@ -1,0 +1,222 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 864e493..f4411a9 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -522,6 +522,7 @@ dependencies = [
+  "bd-cart",
+  "bd-common",
+  "bd-core",
++ "bd-gfx",
+  "puce-jamma",
+  "puce-jamma-gui",
+ ]
+diff --git a/crates/bd-gui/Cargo.toml b/crates/bd-gui/Cargo.toml
+index 59de17c..b639c00 100644
+--- a/crates/bd-gui/Cargo.toml
++++ b/crates/bd-gui/Cargo.toml
+@@ -8,6 +8,7 @@ license-file.workspace = true
+ bd-common = { path = "../bd-common" }
+ bd-cart = { path = "../bd-cart" }
+ bd-core = { path = "../bd-core" }
++bd-gfx = { path = "../bd-gfx" }
+ puce-jamma = { workspace = true }
+ puce-jamma-gui = { workspace = true }
+ 
+diff --git a/crates/bd-gui/src/board.rs b/crates/bd-gui/src/board.rs
+index 4fdde04..181e6a2 100644
+--- a/crates/bd-gui/src/board.rs
++++ b/crates/bd-gui/src/board.rs
+@@ -83,6 +83,10 @@ impl JammaBoard for BdBoard {
+     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+         self.machine.load_state(data)
+     }
++
++    fn debug(&mut self) -> Option<&mut dyn puce_jamma::debug::BoardDebug> {
++        Some(self)
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/bd-gui/src/debug.rs b/crates/bd-gui/src/debug.rs
+new file mode 100644
+index 0000000..43b167d
+--- /dev/null
++++ b/crates/bd-gui/src/debug.rs
+@@ -0,0 +1,128 @@
++//! `BoardDebug` de la carte Bad Dudes : CPU, mémoire, pas à pas, registres, palette, couches.
++
++use bd_gfx::LAYER_ALL;
++use puce_jamma::debug::{BoardDebug, CpuView, DebugImage};
++
++use crate::board::BdBoard;
++use crate::debug_video;
++
++/// (nom, bits d'adresse) des trois CPU, dans l'ordre de `cpu_regs`.
++const CPUS: [(&str, u8); 3] = [("68000", 24), ("i8751", 8), ("R65C02", 16)];
++
++impl BoardDebug for BdBoard {
++    fn cpus(&self) -> Vec<CpuView> {
++        CPUS.iter()
++            .enumerate()
++            .map(|(i, &(name, address_bits))| {
++                let regs = self.machine.cpu_regs(i);
++                let pc = regs.iter().find(|r| r.0 == "PC").map_or(0, |r| r.1);
++                CpuView {
++                    name: name.into(),
++                    pc,
++                    registers: regs.into_iter().map(|(n, v)| (n.to_string(), v)).collect(),
++                    address_bits,
++                }
++            })
++            .collect()
++    }
++
++    /// 68000 : octet du mot big-endian ; MCU : RAM interne ; son : espace du R65C02. Sans effet de bord.
++    fn peek(&self, cpu: usize, addr: u32) -> u8 {
++        match cpu {
++            0 => {
++                let w = self.machine.peek_main(addr & 0xFF_FFFF);
++                if addr & 1 == 0 {
++                    (w >> 8) as u8
++                } else {
++                    w as u8
++                }
++            }
++            1 => u8::try_from(addr).map_or(0xFF, |a| self.machine.peek_mcu(a)),
++            2 => u16::try_from(addr).map_or(0xFF, |a| self.machine.peek_sound(a)),
++            _ => 0xFF,
++        }
++    }
++
++    fn step_instruction(&mut self, cpu: usize) {
++        self.machine.step_instruction(cpu);
++    }
++
++    fn registers(&self) -> Vec<(String, Vec<(String, String)>)> {
++        self.machine
++            .hw_registers()
++            .into_iter()
++            .map(|(g, regs)| (g.to_string(), regs))
++            .collect()
++    }
++
++    fn images(&self) -> Vec<DebugImage> {
++        vec![debug_video::palette_image(&self.machine)]
++    }
++
++    fn layer_names(&self) -> Vec<String> {
++        debug_video::LAYER_NAMES
++            .iter()
++            .map(|s| (*s).into())
++            .collect()
++    }
++
++    fn set_layer_mask(&mut self, mask: u32) {
++        self.machine.set_layer_mask(mask & LAYER_ALL);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::board::tests::synthetic_board;
++    use bd_gfx::{LAYER_PF1, LAYER_SPRITES};
++    use puce_jamma::board::JammaBoard;
++    use puce_jamma::debug::BoardDebug;
++
++    #[test]
++    fn cpus_memory_and_step() {
++        let mut b = synthetic_board();
++        let names: Vec<String> = b.cpus().into_iter().map(|c| c.name).collect();
++        assert_eq!(names, ["68000", "i8751", "R65C02"]);
++        assert!(b.cpus()[0].registers.iter().any(|r| r.0 == "PC"));
++        assert_eq!(b.peek(0, 0x400), 0x60);
++        assert_eq!(b.peek(0, 0x401), 0xFE);
++        assert_eq!(b.peek(2, 0x8000), 0x4C);
++        assert_eq!(b.peek(1, 0x30), 0);
++        assert_eq!(b.peek(1, 0x100), 0xFF);
++        assert_eq!(b.peek(9, 0), 0xFF);
++        assert_eq!(b.cpus()[2].pc, 0x8000);
++        b.step_instruction(2);
++        assert_eq!(b.cpus()[2].pc, 0x8000);
++        assert!(b.debug().is_some());
++    }
++
++    #[test]
++    fn registers_images_layers() {
++        let b = synthetic_board();
++        let groups: Vec<String> = b.registers().into_iter().map(|g| g.0).collect();
++        assert_eq!(groups, ["Vidéo", "MCU", "Interruptions", "Son"]);
++        let img = b.images();
++        assert_eq!(
++            (img[0].width, img[0].height, img[0].pixels.len()),
++            (256, 256, 256 * 256)
++        );
++        assert_eq!(
++            b.layer_names(),
++            ["Texte", "Tuiles 1", "Tuiles 2", "Sprites"]
++        );
++        // MOVE.W #$00FF,$310400 (palette[512] = 0x00FF) ; BRA.S *
++        let main = [0x33, 0xFC, 0x00, 0xFF, 0x00, 0x31, 0x04, 0x00, 0x60, 0xFE];
++        let mut b = crate::board::BdBoard::new(bd_core::testutil::synthetic_game(
++            &main,
++            &[0x80, 0xFE],
++            &[0x4C, 0x00, 0x80],
++        ));
++        b.set_layer_mask(LAYER_ALL & !LAYER_SPRITES);
++        b.run_frame();
++        assert!(b.video().pixels.iter().all(|&p| p == 0xFF0000));
++        b.set_layer_mask(LAYER_ALL & !LAYER_PF1);
++        b.run_frame();
++        assert!(b.video().pixels.iter().all(|&p| p == 0));
++    }
++}
+diff --git a/crates/bd-gui/src/debug_video.rs b/crates/bd-gui/src/debug_video.rs
+new file mode 100644
+index 0000000..258a5a8
+--- /dev/null
++++ b/crates/bd-gui/src/debug_video.rs
+@@ -0,0 +1,30 @@
++//! Images de débogage : palette de 1024 couleurs (32 x 32 cases de 8 pixels) et noms des couches.
++
++use bd_core::Machine;
++use puce_jamma::debug::DebugImage;
++
++/// Dans l'ordre des bits de `set_layer_mask` (LAYER_TEXT, LAYER_PF1, LAYER_PF2, LAYER_SPRITES de bd-gfx).
++pub const LAYER_NAMES: [&str; 4] = ["Texte", "Tuiles 1", "Tuiles 2", "Sprites"];
++
++const CELL: usize = 8;
++const COLS: usize = 32;
++const ROWS: usize = 32;
++
++/// Palette : couleur `i` dans la case (i % 32, i / 32) ; lignes 0-15 texte, 16-31 sprites, 32-47 tiles1, 48-63 tiles2.
++pub fn palette_image(m: &Machine) -> DebugImage {
++    let (w, h) = (COLS * CELL, ROWS * CELL);
++    let mut pixels = vec![0u32; w * h];
++    for i in 0..COLS * ROWS {
++        let c = m.palette_rgb(i);
++        let (x0, y0) = ((i % COLS) * CELL, (i / COLS) * CELL);
++        for y in 0..CELL {
++            pixels[(y0 + y) * w + x0..(y0 + y) * w + x0 + CELL].fill(c);
++        }
++    }
++    DebugImage {
++        name: "Palette".into(),
++        width: w as u32,
++        height: h as u32,
++        pixels,
++    }
++}
+diff --git a/crates/bd-gui/src/lib.rs b/crates/bd-gui/src/lib.rs
+index 16811aa..0488e9a 100644
+--- a/crates/bd-gui/src/lib.rs
++++ b/crates/bd-gui/src/lib.rs
+@@ -2,6 +2,8 @@
+ #![forbid(unsafe_code)]
+ 
+ pub mod board;
++pub mod debug;
++mod debug_video;
+ pub mod driver;
+ pub mod info;
+ pub mod inputs;

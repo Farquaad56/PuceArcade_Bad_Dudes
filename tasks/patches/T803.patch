@@ -1,0 +1,47 @@
+diff --git a/crates/bd-gui/src/board.rs b/crates/bd-gui/src/board.rs
+index 181e6a2..d025eda 100644
+--- a/crates/bd-gui/src/board.rs
++++ b/crates/bd-gui/src/board.rs
+@@ -126,6 +126,21 @@ pub(crate) mod tests {
+         assert_eq!(b.machine.peek_main(0x30C000), 0xFFF7);
+     }
+ 
++    #[test]
++    fn dips_kept_after_reset() {
++        let mut b = synthetic_board();
++        assert_eq!(b.dips(), vec![0xFF, 0xFF]);
++        b.set_dips(&[0x7F, 0xFB]);
++        assert_eq!(b.dips(), vec![0x7F, 0xFB]);
++        assert_eq!(b.machine.dips().dsw, 0xFB7F);
++        b.set_dips(&[0x11]);
++        assert_eq!(b.dips(), vec![0x11, 0xFB], "short slice: bank 0 only");
++        b.set_dips(&[0x7F, 0xFB]);
++        b.reset();
++        assert_eq!(b.dips(), vec![0x7F, 0xFB]);
++        assert_eq!(b.machine.peek_main(0x30C004), 0xFB7F);
++    }
++
+     #[test]
+     fn states_through_the_board() {
+         let mut b = synthetic_board();
+diff --git a/crates/bd-gui/src/info.rs b/crates/bd-gui/src/info.rs
+index 1120900..13d1ac1 100644
+--- a/crates/bd-gui/src/info.rs
++++ b/crates/bd-gui/src/info.rs
+@@ -81,4 +81,16 @@ mod tests {
+         assert_eq!(i.dips.len(), DIP_SWITCHES.len() + 1);
+         assert!(i.dips.iter().all(|d| d.default & !d.mask == 0));
+     }
++
++    #[test]
++    fn lives_depend_on_the_set() {
++        for set in ["baddudes", "drgninja"] {
++            let i = board_info(find_set(set).unwrap(), Dips { dsw: 0x7FFF });
++            let lives = i.dips.last().unwrap();
++            let want: Vec<&str> = lives_switch(set).options.iter().map(|o| o.1).collect();
++            let got: Vec<&str> = lives.settings.iter().map(|s| s.label.as_str()).collect();
++            assert_eq!(got, want, "{set}");
++            assert_eq!(i.dip_banks[1].default, 0x7F);
++        }
++    }
+ }

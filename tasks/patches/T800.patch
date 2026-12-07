@@ -1,0 +1,324 @@
+diff --git a/crates/bd-gui/src/board.rs b/crates/bd-gui/src/board.rs
+new file mode 100644
+index 0000000..4fdde04
+--- /dev/null
++++ b/crates/bd-gui/src/board.rs
+@@ -0,0 +1,136 @@
++//! `BdBoard` : la machine Bad Dudes derrière le connecteur JAMMA.
++
++use bd_cart::Game;
++use bd_common::Dips;
++use bd_core::Machine;
++use puce_jamma::board::{BoardInfo, JammaBoard};
++use puce_jamma::inputs::JammaInputs;
++use puce_jamma::video::VideoOut;
++
++use crate::info::board_info;
++use crate::inputs::map_inputs;
++
++pub struct BdBoard {
++    pub machine: Machine,
++    info: BoardInfo,
++}
++
++impl BdBoard {
++    pub fn new(game: Game) -> BdBoard {
++        let info = board_info(game.set, game.dips);
++        BdBoard {
++            machine: Machine::new(game),
++            info,
++        }
++    }
++}
++
++impl JammaBoard for BdBoard {
++    fn info(&self) -> &BoardInfo {
++        &self.info
++    }
++
++    /// Reset de la machine ; les DIP en cours sont conservés.
++    fn reset(&mut self) {
++        self.machine.reset();
++    }
++
++    fn run_frame(&mut self) {
++        self.machine.run_frame();
++    }
++
++    fn frame_count(&self) -> u64 {
++        self.machine.frame_count()
++    }
++
++    fn video(&self) -> VideoOut<'_> {
++        VideoOut {
++            info: self.info.video,
++            pixels: &self.machine.framebuffer().pixels,
++        }
++    }
++
++    fn take_audio(&mut self, out: &mut Vec<f32>) {
++        self.machine.take_audio(out);
++    }
++
++    fn set_inputs(&mut self, inputs: &JammaInputs) {
++        self.machine.set_inputs(map_inputs(inputs));
++    }
++
++    /// Banque 0 = SW1 (octet bas du mot DSW), banque 1 = SW2 (octet haut).
++    fn dips(&self) -> Vec<u8> {
++        let d = self.machine.dips().dsw;
++        vec![d as u8, (d >> 8) as u8]
++    }
++
++    /// Appliqué dès la trame suivante. Une tranche trop courte ne modifie que les banques fournies.
++    fn set_dips(&mut self, banks: &[u8]) {
++        let mut d = self.machine.dips().dsw;
++        if let Some(&v) = banks.first() {
++            d = (d & 0xFF00) | u16::from(v);
++        }
++        if let Some(&v) = banks.get(1) {
++            d = (d & 0x00FF) | (u16::from(v) << 8);
++        }
++        self.machine.set_dips(Dips { dsw: d });
++    }
++
++    fn save_state(&mut self) -> Vec<u8> {
++        self.machine.save_state()
++    }
++
++    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
++        self.machine.load_state(data)
++    }
++}
++
++#[cfg(test)]
++pub(crate) mod tests {
++    use super::*;
++    use bd_core::testutil::synthetic_game;
++
++    pub(crate) fn synthetic_board() -> BdBoard {
++        BdBoard::new(synthetic_game(
++            &[0x60, 0xFE],
++            &[0x80, 0xFE],
++            &[0x4C, 0x00, 0x80],
++        ))
++    }
++
++    #[test]
++    fn frame_picture_then_audio() {
++        let mut b = synthetic_board();
++        b.run_frame();
++        assert_eq!(b.frame_count(), 1);
++        assert_eq!(b.video().pixels.len(), 256 * 240);
++        b.run_frame();
++        let mut a = vec![0.5];
++        b.take_audio(&mut a);
++        assert_eq!(a.len(), 1 + 661 + 725);
++        assert_eq!(a[0], 0.5);
++    }
++
++    #[test]
++    fn inputs_reach_the_bus() {
++        let mut b = synthetic_board();
++        let mut j = JammaInputs::default();
++        j.players[0].right = true;
++        b.set_inputs(&j);
++        b.run_frame();
++        let _ = b.machine.framebuffer();
++        assert_eq!(b.machine.peek_main(0x30C000), 0xFFF7);
++    }
++
++    #[test]
++    fn states_through_the_board() {
++        let mut b = synthetic_board();
++        b.run_frame();
++        let s = b.save_state();
++        assert!(!s.is_empty());
++        b.run_frame();
++        assert!(b.load_state(&s).is_ok());
++        assert_eq!(b.frame_count(), 1);
++        assert!(b.load_state(&[1, 2, 3]).is_err());
++    }
++}
+diff --git a/crates/bd-gui/src/info.rs b/crates/bd-gui/src/info.rs
+new file mode 100644
+index 0000000..1120900
+--- /dev/null
++++ b/crates/bd-gui/src/info.rs
+@@ -0,0 +1,84 @@
++//! Description de la carte pour le frontal (`BoardInfo`). spec: docs/spec/06-inputs-dips.md
++
++use bd_cart::dips::{lives_switch, DipSwitchDef, BANK_NAMES, DIP_SWITCHES};
++use bd_cart::romset::RomSet;
++use bd_common::clock::{AUDIO_HZ, REFRESH_HZ};
++use bd_common::video::{HEIGHT, WIDTH};
++use bd_common::Dips;
++use puce_jamma::audio::AudioInfo;
++use puce_jamma::board::BoardInfo;
++use puce_jamma::dips::{DipBank, DipSetting, DipSwitch};
++use puce_jamma::video::{Rotation, VideoInfo};
++
++/// Réglages du set : ceux de `DIP_SWITCHES`, puis les vies propres au set.
++pub fn switches(set: &str) -> Vec<&'static DipSwitchDef> {
++    DIP_SWITCHES.iter().chain([lives_switch(set)]).collect()
++}
++
++/// Description du jeu pour le frontal : 2 joueurs, 2 boutons (attaque, saut), 256x240, mono.
++pub fn board_info(set: &RomSet, dips: Dips) -> BoardInfo {
++    let values = [dips.dsw as u8, (dips.dsw >> 8) as u8];
++    BoardInfo {
++        system: "Data East DEC0 (Bad Dudes)".into(),
++        name: set.name.into(),
++        title: set.title.into(),
++        players: 2,
++        buttons: 2,
++        video: VideoInfo {
++            width: WIDTH as u32,
++            height: HEIGHT as u32,
++            refresh_hz: REFRESH_HZ,
++            aspect: (4, 3),
++            rotation: Rotation::Rot0,
++        },
++        audio: AudioInfo {
++            sample_rate: AUDIO_HZ,
++            channels: 1,
++        },
++        dip_banks: BANK_NAMES
++            .iter()
++            .zip(values)
++            .map(|(name, default)| DipBank {
++                name: (*name).into(),
++                default,
++            })
++            .collect(),
++        dips: switches(set.name)
++            .into_iter()
++            .map(|sw| DipSwitch {
++                bank: sw.bank,
++                mask: sw.mask,
++                label: sw.name.into(),
++                default: values[sw.bank] & sw.mask,
++                settings: sw
++                    .options
++                    .iter()
++                    .map(|&(value, label)| DipSetting {
++                        label: label.into(),
++                        value,
++                    })
++                    .collect(),
++            })
++            .collect(),
++        has_analog: false,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use bd_cart::romset::find_set;
++
++    #[test]
++    fn info_baddudes() {
++        let i = board_info(find_set("baddudes").unwrap(), Dips::default());
++        assert_eq!(i.name, "baddudes");
++        assert_eq!((i.players, i.buttons, i.has_analog), (2, 2, false));
++        assert_eq!((i.video.width, i.video.height), (256, 240));
++        assert_eq!(i.audio.channels, 1);
++        assert_eq!(i.dip_banks.len(), 2);
++        assert!(i.dip_banks.iter().all(|b| b.default == 0xFF));
++        assert_eq!(i.dips.len(), DIP_SWITCHES.len() + 1);
++        assert!(i.dips.iter().all(|d| d.default & !d.mask == 0));
++    }
++}
+diff --git a/crates/bd-gui/src/inputs.rs b/crates/bd-gui/src/inputs.rs
+new file mode 100644
+index 0000000..3718a5b
+--- /dev/null
++++ b/crates/bd-gui/src/inputs.rs
+@@ -0,0 +1,75 @@
++//! Conversion JAMMA (actif haut) vers les ports de la carte (actifs bas). spec: docs/spec/06-inputs-dips.md
++
++use bd_common::InputPorts;
++use puce_jamma::inputs::{JammaInputs, PlayerControls};
++
++/// Bits d'un joueur : haut, bas, gauche, droite, attaque (bouton 1), saut (bouton 2) = bits 0 à 5, actifs bas.
++fn player_bits(p: &PlayerControls) -> u16 {
++    let pressed = [p.up, p.down, p.left, p.right, p.buttons[0], p.buttons[1]];
++    pressed
++        .iter()
++        .enumerate()
++        .fold(0, |acc, (bit, &on)| if on { acc | (1 << bit) } else { acc })
++}
++
++/// `JammaInputs` (vrai = appuyé) vers `InputPorts` (0 = appuyé).
++pub fn map_inputs(j: &JammaInputs) -> InputPorts {
++    let pressed = player_bits(&j.players[0]) | (player_bits(&j.players[1]) << 8);
++    let sys = [
++        (2, j.players[0].start),
++        (3, j.players[1].start),
++        (4, j.coins[0]),
++        (5, j.coins[1]),
++        (6, j.service),
++    ];
++    let system = sys.iter().fold(
++        0x7Fu8,
++        |acc, &(bit, on)| if on { acc & !(1 << bit) } else { acc },
++    );
++    InputPorts {
++        inputs: !pressed,
++        system,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn ports(f: impl FnOnce(&mut JammaInputs)) -> (u16, u8) {
++        let mut j = JammaInputs::default();
++        f(&mut j);
++        let p = map_inputs(&j);
++        (p.inputs, p.system)
++    }
++
++    #[test]
++    fn idle() {
++        assert_eq!(ports(|_| {}), (0xFFFF, 0x7F));
++        assert_eq!(map_inputs(&JammaInputs::default()), InputPorts::default());
++    }
++
++    #[test]
++    fn player_1_right_and_attack() {
++        let (i, _) = ports(|j| {
++            j.players[0].right = true;
++            j.players[0].buttons[0] = true;
++        });
++        assert_eq!(i, 0xFFE7);
++    }
++
++    #[test]
++    fn player_2_and_system() {
++        assert_eq!(ports(|j| j.players[1].buttons[1] = true).0, 0xDFFF);
++        assert_eq!(ports(|j| j.players[1].up = true).0, 0xFEFF);
++        let (_, s) = ports(|j| {
++            j.coins[0] = true;
++            j.players[0].start = true;
++        });
++        assert_eq!(s, 0x6B);
++        assert_eq!(ports(|j| j.players[1].start = true).1, 0x77);
++        assert_eq!(ports(|j| j.coins[1] = true).1, 0x5F);
++        assert_eq!(ports(|j| j.service = true).1, 0x3F);
++        assert_eq!(ports(|j| j.players[0].buttons[2] = true), (0xFFFF, 0x7F));
++    }
++}
+diff --git a/crates/bd-gui/src/lib.rs b/crates/bd-gui/src/lib.rs
+index c44065f..e2c13db 100644
+--- a/crates/bd-gui/src/lib.rs
++++ b/crates/bd-gui/src/lib.rs
+@@ -1,2 +1,6 @@
+ //! bd-gui : adaptateur JammaBoard / BoardDriver, programme. Cartes T800-T803.
+ #![forbid(unsafe_code)]
++
++pub mod board;
++pub mod info;
++pub mod inputs;

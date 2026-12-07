@@ -527,7 +527,7 @@
  },
  {
   "id": "T803",
-  "title": "T803 — bd-gui: DIPs, settings, manual check of the frontend",
+  "title": "T803 — bd-gui: DIPs kept, lives per set, frontend ready for the manual check",
   "phase": "P8 Frontend",
   "deps": [
    "T802"

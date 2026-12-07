@@ -81,10 +81,10 @@
 ## P8 Frontend
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T800](T800.md) | bd-gui: JAMMA board (BdBoard), inputs and information | 150 | 36k |
-| [T801](T801.md) | bd-gui: driver (catalogue, loading, states) and program | 120 | 32k |
-| [T802](T802.md) | bd-gui: debug views (CPU, memory, video) | 140 | 33k |
-| [T803](T803.md) | bd-gui: DIPs, settings, manual check of the frontend | 70 | 24k |
+| [T800](T800.md) | bd-gui: JAMMA board (BdBoard), inputs and information | 0 | 12k |
+| [T801](T801.md) | bd-gui: driver (catalogue, loading, states) and program | 0 | 12k |
+| [T802](T802.md) | bd-gui: debug views (CPU, memory, video) | 0 | 12k |
+| [T803](T803.md) | bd-gui: DIPs kept, lives per set, frontend ready for the manual check | 0 | 12k |
 
 ## P9 Finishing
 | Card | Title | Lines of code | Estimated session |
