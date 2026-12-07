@@ -1,0 +1,374 @@
+diff --git a/crates/bd-core/src/debug.rs b/crates/bd-core/src/debug.rs
+new file mode 100644
+index 0000000..3b7f173
+--- /dev/null
++++ b/crates/bd-core/src/debug.rs
+@@ -0,0 +1,154 @@
++//! Accès de débogage sans effet de bord (ARCHITECTURE §bd-core ; utilisé par bd-gui).
++
++use bd_bus::MainBus;
++use bd_gfx::palette::rgb;
++use bd_mcs51::{ACC, B, DPH, DPL, PSW, SP};
++use puce_m68k::bus::Bus;
++
++use crate::machine::Machine;
++
++impl Machine {
++    /// Mot du 68000 à `addr` (paire, 24 bits), lu sur une copie du matériel : aucun effet (latch, DMA, MCU).
++    pub fn peek_main(&self, addr: u32) -> u16 {
++        let mut hw = self.hw.clone();
++        MainBus {
++            hw: &mut hw,
++            rom: &self.game.maincpu,
++        }
++        .read(addr & 0xFF_FFFE, 5, true, true)
++    }
++
++    /// Le 68000 est arrêté (double faute) : il n'exécute plus rien jusqu'au reset.
++    pub fn main_halted(&self) -> bool {
++        self.main.is_halted()
++    }
++
++    /// Octet de la RAM interne de la MCU (0x00-0x7F ; au-delà : 0xFF).
++    pub fn peek_mcu(&self, addr: u8) -> u8 {
++        self.mcu
++            .state
++            .iram
++            .get(usize::from(addr))
++            .copied()
++            .unwrap_or(0xFF)
++    }
++
++    /// Octet vu par le R65C02 : RAM, latch (sans l'acquitter), ROM ; registres des puces : 0xFF.
++    pub fn peek_sound(&self, addr: u16) -> u8 {
++        match addr {
++            0x0000..=0x07FF => self.snd.ram[usize::from(addr)],
++            0x3000 => self.hw.sound_latch,
++            0x8000..=0xFFFF => self
++                .game
++                .audiocpu
++                .get(usize::from(addr))
++                .copied()
++                .unwrap_or(0xFF),
++            _ => 0xFF,
++        }
++    }
++
++    /// Exécute une instruction du CPU `cpu` (0 = 68000, 1 = MCU, 2 = son) ; seule son horloge avance.
++    pub fn step_instruction(&mut self, cpu: usize) {
++        match cpu {
++            0 => self.step_main(),
++            1 => self.step_mcu(),
++            2 => self.step_sound(),
++            _ => {}
++        }
++    }
++
++    /// Registres du CPU `cpu` : (nom, valeur). Vide pour un numéro inconnu.
++    pub fn cpu_regs(&self, cpu: usize) -> Vec<(&'static str, u32)> {
++        match cpu {
++            0 => {
++                const D: [&str; 8] = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"];
++                const A: [&str; 8] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"];
++                let s = self.main.state();
++                let mut v: Vec<(&'static str, u32)> =
++                    D.iter().zip(s.d).map(|(n, x)| (*n, x)).collect();
++                v.extend(A.iter().take(7).zip(s.a).map(|(n, x)| (*n, x)));
++                let sp = if s.sr & 0x2000 != 0 { s.ssp } else { s.usp };
++                v.push(("A7", sp));
++                v.push(("SR", u32::from(s.sr)));
++                v.push(("PC", s.pc.wrapping_sub(4)));
++                v
++            }
++            1 => {
++                let m = &self.mcu;
++                let dptr = (u32::from(m.sfr(DPH)) << 8) | u32::from(m.sfr(DPL));
++                vec![
++                    ("PC", u32::from(m.state.pc)),
++                    ("A", u32::from(m.sfr(ACC))),
++                    ("B", u32::from(m.sfr(B))),
++                    ("PSW", u32::from(m.sfr(PSW))),
++                    ("SP", u32::from(m.sfr(SP))),
++                    ("DPTR", dptr),
++                ]
++            }
++            2 => {
++                let c = &self.sound;
++                vec![
++                    ("A", u32::from(c.a)),
++                    ("X", u32::from(c.x)),
++                    ("Y", u32::from(c.y)),
++                    ("S", u32::from(c.s)),
++                    ("P", u32::from(c.p)),
++                    ("PC", u32::from(c.pc)),
++                ]
++            }
++            _ => Vec::new(),
++        }
++    }
++
++    /// Couleur `i` (0..1024) de la palette en 0x00RRGGBB.
++    pub fn palette_rgb(&self, i: usize) -> u32 {
++        rgb(&self.hw.palette, &self.hw.palette_ext, i)
++    }
++
++    /// Groupes de registres matériels : (groupe, [(nom, valeur)]).
++    pub fn hw_registers(&self) -> Vec<(&'static str, Vec<(String, String)>)> {
++        let hw = &self.hw;
++        let yn = |b: bool| if b { "oui" } else { "non" }.to_string();
++        let mut video = Vec::new();
++        for (i, pf) in hw.pf.iter().enumerate() {
++            let w = |r: &[u16; 4]| format!("{:04X} {:04X} {:04X} {:04X}", r[0], r[1], r[2], r[3]);
++            video.push((format!("BAC06 {i} ctrl"), w(&pf.ctrl)));
++            video.push((format!("BAC06 {i} scroll"), w(&pf.scroll)));
++        }
++        video.push(("Priorité".to_string(), format!("{:04X}", hw.pri)));
++        video.push(("VBLANK".to_string(), yn(hw.vblank)));
++        let p = hw.mcu_ports;
++        vec![
++            ("Vidéo", video),
++            (
++                "MCU",
++                vec![
++                    ("Commande".to_string(), format!("{:04X}", hw.i8751_command)),
++                    ("Retour".to_string(), format!("{:04X}", hw.i8751_return)),
++                    (
++                        "Ports".to_string(),
++                        format!("{:02X} {:02X} {:02X} {:02X}", p[0], p[1], p[2], p[3]),
++                    ),
++                    ("INT1".to_string(), yn(hw.mcu_int1)),
++                ],
++            ),
++            (
++                "Interruptions",
++                vec![
++                    ("IRQ 6 (VBLANK)".to_string(), yn(hw.main_irq6)),
++                    ("IRQ 5 (MCU)".to_string(), yn(hw.main_irq5)),
++                    ("IRQ YM2203".to_string(), yn(self.snd.ym2203.irq())),
++                    ("IRQ YM3812".to_string(), yn(self.snd.ym3812.irq())),
++                ],
++            ),
++            (
++                "Son",
++                vec![
++                    ("Latch".to_string(), format!("{:02X}", hw.sound_latch)),
++                    ("NMI en attente".to_string(), yn(hw.sound_pending)),
++                ],
++            ),
++        ]
++    }
++}
+diff --git a/crates/bd-core/src/lib.rs b/crates/bd-core/src/lib.rs
+index 0815793..7740e57 100644
+--- a/crates/bd-core/src/lib.rs
++++ b/crates/bd-core/src/lib.rs
+@@ -1,10 +1,12 @@
+ //! bd-core : machine, ordonnanceur, son, états, débogage. Cartes T700-T706.
+ #![forbid(unsafe_code)]
+ 
++pub mod debug;
+ pub mod machine;
+ mod sched;
+ mod state;
+ pub mod testutil;
++mod trace;
+ mod video;
+ 
+ #[cfg(test)]
+@@ -17,5 +19,7 @@ mod tests_t702;
+ mod tests_t703;
+ #[cfg(test)]
+ mod tests_t704;
++#[cfg(test)]
++mod tests_t705;
+ 
+ pub use machine::Machine;
+diff --git a/crates/bd-core/src/machine.rs b/crates/bd-core/src/machine.rs
+index 6acd26d..d79f719 100644
+--- a/crates/bd-core/src/machine.rs
++++ b/crates/bd-core/src/machine.rs
+@@ -27,6 +27,7 @@ pub struct Machine {
+     pub(crate) frame: u64,
+     pub(crate) audio: Vec<f32>,
+     pub(crate) layers: u32,
++    pub(crate) trace: crate::trace::Trace,
+ }
+ 
+ impl Machine {
+@@ -50,6 +51,7 @@ impl Machine {
+             frame: 0,
+             audio: Vec::new(),
+             layers: LAYER_ALL,
++            trace: Default::default(),
+             game,
+         };
+         m.reset();
+diff --git a/crates/bd-core/src/sched.rs b/crates/bd-core/src/sched.rs
+index b2fa36b..7542e43 100644
+--- a/crates/bd-core/src/sched.rs
++++ b/crates/bd-core/src/sched.rs
+@@ -33,6 +33,8 @@ impl Machine {
+ 
+     /// Une instruction du 68000 (au moins 4 horloges, même pour un code illégal ou un arrêt).
+     pub(crate) fn step_main(&mut self) {
++        let pc = self.main.state().pc.wrapping_sub(4);
++        self.trace.record(0, pc);
+         let clocks = self.main.step(&mut MainBus {
+             hw: &mut self.hw,
+             rom: &self.game.maincpu,
+@@ -42,6 +44,7 @@ impl Machine {
+ 
+     /// Une instruction de la MCU.
+     pub(crate) fn step_mcu(&mut self) {
++        self.trace.record(1, u32::from(self.mcu.state.pc));
+         self.mcu.set_int1(self.hw.mcu_int1);
+         let cycles = self.mcu.step(&mut McuBus { hw: &mut self.hw });
+         self.t_mcu += Tick::from(cycles.max(1)) * MCU_CYCLE;
+@@ -49,6 +52,7 @@ impl Machine {
+ 
+     /// Une instruction du R65C02 son.
+     pub(crate) fn step_sound(&mut self) {
++        self.trace.record(2, u32::from(self.sound.pc));
+         advance_audio(&mut self.snd, self.t_sound, &mut self.audio);
+         self.sound.set_nmi(self.hw.sound_pending);
+         self.sound
+diff --git a/crates/bd-core/src/tests_t705.rs b/crates/bd-core/src/tests_t705.rs
+new file mode 100644
+index 0000000..8be9ac2
+--- /dev/null
++++ b/crates/bd-core/src/tests_t705.rs
+@@ -0,0 +1,88 @@
++//! Tests de la carte T705 : accès de débogage et journal.
++
++use crate::testutil::synthetic_game;
++use crate::Machine;
++
++#[test]
++fn peeks_have_no_side_effect() {
++    let mut m = crate::tests_t700::idle();
++    m.hw.sound_latch = 0x42;
++    m.hw.sound_pending = true;
++    assert_eq!(m.peek_sound(0x3000), 0x42);
++    assert!(m.hw.sound_pending);
++    assert_eq!(m.peek_sound(0x8000), 0x4C);
++    m.snd.ram[0x10] = 0x99;
++    assert_eq!(m.peek_sound(0x0010), 0x99);
++    assert_eq!(m.peek_main(0x400), 0x60FE);
++    assert_eq!(m.peek_main(0x401), 0x60FE);
++    m.hw.spriteram[0] = 0x1234;
++    assert_eq!(m.peek_main(0x30C012), 0);
++    assert_eq!(m.hw.sprite_buf[0], 0);
++    m.hw.ram[0] = 0xBEEF;
++    assert_eq!(m.peek_main(0xFF8000), 0xBEEF);
++    m.mcu.state.iram[0x30] = 7;
++    assert_eq!(m.peek_mcu(0x30), 7);
++    assert_eq!(m.peek_mcu(0x80), 0xFF);
++}
++
++#[test]
++fn step_instruction_moves_one_cpu() {
++    let mut m = Machine::new(synthetic_game(
++        &[0x60, 0xFE],
++        &[0x80, 0xFE],
++        &[0xEA, 0x4C, 0x00, 0x80],
++    ));
++    let (tm, tc, ts) = (m.t_main, m.t_mcu, m.t_sound);
++    m.step_instruction(2);
++    assert_eq!((m.t_main, m.t_mcu), (tm, tc));
++    assert!(m.t_sound > ts);
++    assert_eq!(m.sound.pc, 0x8001);
++    m.step_instruction(0);
++    assert!(m.t_main > tm);
++    m.step_instruction(1);
++    assert!(m.t_mcu > tc);
++}
++
++#[test]
++fn registers_and_palette() {
++    let mut m = crate::tests_t700::idle();
++    m.step_instruction(0);
++    let r = m.cpu_regs(0);
++    assert_eq!(r.len(), 18);
++    assert_eq!(r[15], ("A7", 0x00FF_C000));
++    assert_eq!(r[17], ("PC", 0x400));
++    let names: Vec<&str> = m.cpu_regs(1).iter().map(|r| r.0).collect();
++    assert_eq!(names, ["PC", "A", "B", "PSW", "SP", "DPTR"]);
++    let names: Vec<&str> = m.cpu_regs(2).iter().map(|r| r.0).collect();
++    assert_eq!(names, ["A", "X", "Y", "S", "P", "PC"]);
++    assert!(m.cpu_regs(3).is_empty());
++    assert!(!m.main_halted());
++    m.hw.palette[3] = 0x3412;
++    m.hw.palette_ext[3] = 0x0056;
++    assert_eq!(m.palette_rgb(3), 0x123456);
++    let groups: Vec<&str> = m.hw_registers().iter().map(|g| g.0).collect();
++    assert_eq!(groups, ["Vidéo", "MCU", "Interruptions", "Son"]);
++}
++
++#[test]
++fn trace_ring() {
++    let mut m = crate::tests_t700::idle();
++    for _ in 0..10 {
++        m.step_instruction(2);
++    }
++    assert!(m.trace().is_empty());
++    m.set_trace(true);
++    for _ in 0..10 {
++        m.step_instruction(2);
++    }
++    let t = m.trace();
++    assert_eq!(t.len(), 10);
++    assert_eq!(*t.last().unwrap(), (2, 0x8000));
++    for _ in 0..90 {
++        m.step_instruction(1);
++    }
++    assert_eq!(m.trace().len(), 64);
++    assert_eq!(*m.trace().last().unwrap(), (1, 0));
++    m.set_trace(false);
++    assert!(m.trace().is_empty());
++}
+diff --git a/crates/bd-core/src/trace.rs b/crates/bd-core/src/trace.rs
+new file mode 100644
+index 0000000..07273b0
+--- /dev/null
++++ b/crates/bd-core/src/trace.rs
+@@ -0,0 +1,40 @@
++//! Journal des 64 dernières instructions (cpu, pc). Non sauvegardé, désactivé par défaut.
++
++use std::collections::VecDeque;
++
++use crate::machine::Machine;
++
++pub(crate) const RING: usize = 64;
++
++#[derive(Default)]
++pub(crate) struct Trace {
++    pub(crate) on: bool,
++    pub(crate) ring: VecDeque<(u8, u32)>,
++}
++
++impl Trace {
++    #[inline]
++    pub(crate) fn record(&mut self, cpu: u8, pc: u32) {
++        if self.on {
++            if self.ring.len() == RING {
++                self.ring.pop_front();
++            }
++            self.ring.push_back((cpu, pc));
++        }
++    }
++}
++
++impl Machine {
++    /// Active ou désactive le journal (le désactiver le vide).
++    pub fn set_trace(&mut self, on: bool) {
++        self.trace.on = on;
++        if !on {
++            self.trace.ring.clear();
++        }
++    }
++
++    /// Les dernières instructions (0 = 68000, 1 = MCU, 2 = son ; pc de l'instruction), la plus ancienne d'abord.
++    pub fn trace(&self) -> Vec<(u8, u32)> {
++        self.trace.ring.iter().copied().collect()
++    }
++}

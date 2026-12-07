@@ -394,11 +394,22 @@
   "status": "todo"
  },
  {
+  "id": "T102b",
+  "title": "T102b — bd-cart: fix Game to the Bad Dudes regions (spec 05)",
+  "phase": "P7 Machine",
+  "deps": [
+   "T605"
+  ],
+  "file": "tasks/T102b.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
   "id": "T700",
   "title": "T700 — bd-core: Machine, reset and synthetic game",
   "phase": "P7 Machine",
   "deps": [
-   "T605"
+   "T102b"
   ],
   "file": "tasks/T700.md",
   "assignee": "rust-dev",
@@ -461,7 +472,7 @@
  },
  {
   "id": "T706",
-  "title": "T706 — bd-core: boot on the real ROM (MCU log and trace)",
+  "title": "T706 — bd-core: boot on the real ROM (MCU, sound, 1800 frames)",
   "phase": "P7 Machine",
   "deps": [
    "T705"

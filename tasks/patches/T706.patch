@@ -1,0 +1,118 @@
+diff --git a/crates/bd-core/tests/boot.rs b/crates/bd-core/tests/boot.rs
+new file mode 100644
+index 0000000..8ccbf65
+--- /dev/null
++++ b/crates/bd-core/tests/boot.rs
+@@ -0,0 +1,112 @@
++//! Démarrage sur la vraie ROM (carte T706). `#[ignore]` : il faut `bd.toml` à la racine et le romset baddudes
++//! (romset MAME fusionné accepté). Lancer : `cargo test -p bd-core --release --test boot -- --ignored --nocapture`.
++
++use std::path::{Path, PathBuf};
++
++use bd_cart::{load_game, Config};
++use bd_core::Machine;
++
++fn root() -> PathBuf {
++    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
++}
++
++fn reg(m: &Machine, group: &str, name: &str) -> u32 {
++    let groups = m.hw_registers();
++    let (_, regs) = groups.iter().find(|g| g.0 == group).expect("groupe");
++    let (_, v) = regs.iter().find(|r| r.0 == name).expect("registre");
++    u32::from_str_radix(v, 16).expect("hexadécimal")
++}
++
++fn dump(m: &Machine) -> String {
++    let mut s = String::new();
++    for cpu in 0..3 {
++        s += &format!("CPU {cpu} : {:X?}\n", m.cpu_regs(cpu));
++    }
++    s += &format!("trace : {:X?}\n", m.trace());
++    s += &format!("matériel : {:?}\n", m.hw_registers());
++    s
++}
++
++fn save_png(m: &Machine, path: &Path) {
++    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
++    let file = std::fs::File::create(path).unwrap();
++    let mut enc = png::Encoder::new(file, 256, 240);
++    enc.set_color(png::ColorType::Rgb);
++    enc.set_depth(png::BitDepth::Eight);
++    let mut w = enc.write_header().unwrap();
++    let raw: Vec<u8> = m
++        .framebuffer()
++        .pixels
++        .iter()
++        .flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8])
++        .collect();
++    w.write_image_data(&raw).unwrap();
++}
++
++#[test]
++#[ignore]
++fn boot_1800_frames() {
++    let cfg = Config::load(&root().join("bd.toml")).expect("bd.toml à la racine du dépôt");
++    let game = load_game(&cfg, "baddudes").expect("romset baddudes");
++    let mut m = Machine::new(game);
++    m.set_trace(true);
++
++    let mut commands = 0;
++    let mut answered = false;
++    let mut last_cmd = reg(&m, "MCU", "Commande");
++    let mut audio = Vec::new();
++    for f in 1..=1800 {
++        m.run_frame();
++        m.take_audio(&mut audio);
++        let cmd = reg(&m, "MCU", "Commande");
++        if cmd != last_cmd {
++            commands += 1;
++            last_cmd = cmd;
++        }
++        if reg(&m, "MCU", "Retour") != 0 {
++            answered = true;
++        }
++        if f == 60 {
++            let pc = m.cpu_regs(0).iter().find(|r| r.0 == "PC").unwrap().1;
++            let in_rom_or_ram = pc < 0x60000 || (0xFF8000..0xFFC000).contains(&pc);
++            assert!(
++                !m.main_halted() && in_rom_or_ram,
++                "68000 arrêté ou PC {pc:06X} hors ROM/RAM\n{}",
++                dump(&m)
++            );
++        }
++        if f == 600 {
++            save_png(&m, &root().join("out/boot_600.png"));
++        }
++    }
++    save_png(&m, &root().join("out/boot_1800.png"));
++    let loud = audio.iter().filter(|v| v.abs() > 1e-4).count();
++    println!(
++        "trame {} : {commands} commandes MCU, réponse : {answered} ; {} échantillons audio dont {loud} non nuls",
++        m.frame_count(),
++        audio.len()
++    );
++    assert!(
++        commands > 0 && answered,
++        "pas d'échange 68000 <-> MCU\n{}",
++        dump(&m)
++    );
++
++    let mut colours: Vec<u32> = m.framebuffer().pixels.clone();
++    colours.sort_unstable();
++    colours.dedup();
++    println!("{} couleurs à l'image", colours.len());
++    assert!(
++        colours.len() >= 16,
++        "image presque uniforme ({} couleurs)\n{}",
++        colours.len(),
++        dump(&m)
++    );
++    let sound_ram_used = (0..0x800u16).any(|a| m.peek_sound(a) != 0);
++    assert!(
++        sound_ram_used,
++        "RAM son vide : le R65C02 ne tourne pas\n{}",
++        dump(&m)
++    );
++    assert!(loud > 0, "aucun son produit\n{}", dump(&m));
++}

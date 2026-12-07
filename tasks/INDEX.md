@@ -68,14 +68,15 @@
 ## P7 Machine
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T700](T700.md) | bd-core: Machine, reset and synthetic game | 190 | 37k |
-| [T701](T701.md) | bd-core: scheduler (interleaving the three CPUs, line event) | 170 | 35k |
-| [T702](T702.md) | bd-core: line rendering and run_frame | 120 | 32k |
-| [T703](T703.md) | bd-core: sound in the machine (latch, NMI, YM IRQ, audio) | 110 | 30k |
-| [T704](T704.md) | bd-core: save and load state | 160 | 34k |
-| [T705](T705.md) | bd-core: debug access and trace | 190 | 39k |
-| [T706](T706.md) | bd-core: boot on the real ROM (MCU log and trace) | 120 | 29k |
-| [T707](T707.md) | bd-testkit: comparison with MAME captures (golden) | 90 | 26k |
+| [T102b](T102b.md) | bd-cart: fix Game to the Bad Dudes regions (spec 05) | 0 | 12k |
+| [T700](T700.md) | bd-core: Machine, reset and synthetic game | 0 | 12k |
+| [T701](T701.md) | bd-core: scheduler (interleaving the three CPUs, line event) | 0 | 12k |
+| [T702](T702.md) | bd-core: line rendering and run_frame | 0 | 12k |
+| [T703](T703.md) | bd-core: sound in the machine (latch, NMI, YM IRQ, audio) | 0 | 12k |
+| [T704](T704.md) | bd-core: save and load state | 0 | 12k |
+| [T705](T705.md) | bd-core: debug access and trace | 0 | 12k |
+| [T706](T706.md) | bd-core: boot on the real ROM (MCU, sound, 1800 frames) | 0 | 12k |
+| [T707](T707.md) | bd-testkit: comparison with MAME captures (golden) | 0 | 12k |
 
 ## P8 Frontend
 | Card | Title | Lines of code | Estimated session |

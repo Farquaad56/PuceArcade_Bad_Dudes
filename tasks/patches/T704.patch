@@ -1,0 +1,282 @@
+diff --git a/crates/bd-core/src/lib.rs b/crates/bd-core/src/lib.rs
+index da02898..0815793 100644
+--- a/crates/bd-core/src/lib.rs
++++ b/crates/bd-core/src/lib.rs
+@@ -3,6 +3,7 @@
+ 
+ pub mod machine;
+ mod sched;
++mod state;
+ pub mod testutil;
+ mod video;
+ 
+@@ -14,5 +15,7 @@ mod tests_t701;
+ mod tests_t702;
+ #[cfg(test)]
+ mod tests_t703;
++#[cfg(test)]
++mod tests_t704;
+ 
+ pub use machine::Machine;
+diff --git a/crates/bd-core/src/state.rs b/crates/bd-core/src/state.rs
+new file mode 100644
+index 0000000..2bf5905
+--- /dev/null
++++ b/crates/bd-core/src/state.rs
+@@ -0,0 +1,165 @@
++//! Sauvegarde d'état (ARCHITECTURE §Sauvegarde d'état). Les ROM, la `GfxSet`, le tampon audio, le masque de
++//! couches et la ROM de l'OKI ne sont pas sauvegardés.
++
++use bd_bus::{Hw, SoundHw};
++use bd_common::clock::Tick;
++use bd_mcs51::Mcs51State;
++use bd_r65c02::R65c02;
++use bincode::Options;
++use puce_m68k::state::CpuState;
++use serde::{Deserialize, Serialize};
++
++use crate::machine::Machine;
++
++const VERSION: u32 = 1;
++/// Borne les allocations lors de la lecture de données corrompues.
++const LIMIT: u64 = 8 << 20;
++
++/// 68000 : (d, a, usp, ssp, sr, pc, prefetch).
++type Main = ([u32; 8], [u32; 7], u32, u32, u16, u32, [u16; 2]);
++
++#[derive(Serialize)]
++struct StateRef<'a> {
++    version: u32,
++    set: &'a str,
++    main: Main,
++    mcu: &'a Mcs51State,
++    sound: &'a R65c02,
++    hw: &'a Hw,
++    snd: &'a SoundHw,
++    t_main: Tick,
++    t_mcu: Tick,
++    t_sound: Tick,
++    next_line: u64,
++    frame: u64,
++    fb: &'a [u32],
++}
++
++#[derive(Deserialize)]
++struct State {
++    version: u32,
++    set: String,
++    main: Main,
++    mcu: Mcs51State,
++    sound: R65c02,
++    hw: Hw,
++    snd: SoundHw,
++    t_main: Tick,
++    t_mcu: Tick,
++    t_sound: Tick,
++    next_line: u64,
++    frame: u64,
++    fb: Vec<u32>,
++}
++
++fn codec() -> impl Options {
++    bincode::DefaultOptions::new()
++        .with_limit(LIMIT)
++        .reject_trailing_bytes()
++}
++
++fn same(what: &str, got: usize, want: usize) -> Result<(), String> {
++    if got == want {
++        Ok(())
++    } else {
++        Err(format!("état : {what} de {got} éléments, {want} attendus"))
++    }
++}
++
++impl State {
++    /// Tout ce qui ferait planter la machine est vérifié avant l'application.
++    fn validate(&self, m: &Machine) -> Result<(), String> {
++        if self.version != VERSION {
++            return Err(format!(
++                "état : version {}, {VERSION} attendue",
++                self.version
++            ));
++        }
++        if self.set != m.game.set.name {
++            return Err(format!(
++                "état : jeu {}, machine {} (autre jeu)",
++                self.set, m.game.set.name
++            ));
++        }
++        let (a, b) = (&self.hw, &m.hw);
++        same("RAM", a.ram.len(), b.ram.len())?;
++        same("RAM robot", a.robo_ram.len(), b.robo_ram.len())?;
++        same("spriteram", a.spriteram.len(), b.spriteram.len())?;
++        same("sprite_buf", a.sprite_buf.len(), b.sprite_buf.len())?;
++        same("palette", a.palette.len(), b.palette.len())?;
++        same("palette_ext", a.palette_ext.len(), b.palette_ext.len())?;
++        for i in 0..3 {
++            same("VRAM", a.pf[i].vram.len(), b.pf[i].vram.len())?;
++            same(
++                "rowscroll",
++                a.pf[i].rowscroll.len(),
++                b.pf[i].rowscroll.len(),
++            )?;
++            same(
++                "colscroll",
++                a.pf[i].colscroll.len(),
++                b.pf[i].colscroll.len(),
++            )?;
++        }
++        same("RAM son", self.snd.ram.len(), m.snd.ram.len())?;
++        same("image", self.fb.len(), m.fb.pixels.len())?;
++        if !self.mcu.is_coherent() {
++            return Err("état : MCU incohérente".to_string());
++        }
++        Ok(())
++    }
++}
++
++impl Machine {
++    /// Sérialise l'état complet de la machine.
++    pub fn save_state(&self) -> Vec<u8> {
++        let c = self.main.state();
++        let st = StateRef {
++            version: VERSION,
++            set: self.game.set.name,
++            main: (c.d, c.a, c.usp, c.ssp, c.sr, c.pc, c.prefetch),
++            mcu: &self.mcu.state,
++            sound: &self.sound,
++            hw: &self.hw,
++            snd: &self.snd,
++            t_main: self.t_main,
++            t_mcu: self.t_mcu,
++            t_sound: self.t_sound,
++            next_line: self.next_line,
++            frame: self.frame,
++            fb: &self.fb.pixels,
++        };
++        codec().serialize(&st).unwrap_or_default()
++    }
++
++    /// Restaure un état ; en cas d'erreur la machine reste inchangée.
++    pub fn load_state(&mut self, b: &[u8]) -> Result<(), String> {
++        let st: State = codec()
++            .deserialize(b)
++            .map_err(|e| format!("état illisible : {e}"))?;
++        st.validate(self)?;
++        let (d, a, usp, ssp, sr, pc, prefetch) = st.main;
++        self.main.load_state(&CpuState {
++            d,
++            a,
++            usp,
++            ssp,
++            sr,
++            pc,
++            prefetch,
++        });
++        self.mcu.state = st.mcu;
++        self.sound = st.sound;
++        self.hw = st.hw;
++        self.snd = st.snd;
++        self.snd.oki.rom = self.game.oki.clone();
++        self.t_main = st.t_main;
++        self.t_mcu = st.t_mcu;
++        self.t_sound = st.t_sound;
++        self.next_line = st.next_line;
++        self.frame = st.frame;
++        self.fb.pixels = st.fb;
++        self.audio.clear();
++        Ok(())
++    }
++}
+diff --git a/crates/bd-core/src/tests_t704.rs b/crates/bd-core/src/tests_t704.rs
+new file mode 100644
+index 0000000..e274444
+--- /dev/null
++++ b/crates/bd-core/src/tests_t704.rs
+@@ -0,0 +1,85 @@
++//! Tests de la carte T704 : sauvegarde et chargement d'état.
++
++use bd_cart::romset::find_set;
++
++use crate::testutil::synthetic_game;
++use crate::Machine;
++
++fn latch_machine() -> Machine {
++    let main = [0x33, 0xFC, 0x00, 0x42, 0x00, 0x30, 0xC0, 0x14, 0x60, 0xFE];
++    // son : INC $0200 ; JMP $8000
++    Machine::new(synthetic_game(
++        &main,
++        &[0x05, 0x30, 0x80, 0xFC],
++        &[0xEE, 0x00, 0x02, 0x4C, 0x00, 0x80],
++    ))
++}
++
++fn run(m: &mut Machine, frames: usize) -> (Vec<u32>, Vec<f32>, Vec<u16>, Vec<u8>) {
++    let mut audio = Vec::new();
++    for _ in 0..frames {
++        m.run_frame();
++        m.take_audio(&mut audio);
++    }
++    (
++        m.fb.pixels.clone(),
++        audio,
++        m.hw.ram.clone(),
++        m.snd.ram.clone(),
++    )
++}
++
++#[test]
++fn save_then_load_replays_identically() {
++    let mut m = latch_machine();
++    run(&mut m, 30);
++    let st = m.save_state();
++    let a = run(&mut m, 30);
++    let frame_a = m.frame_count();
++    m.load_state(&st).unwrap();
++    assert_eq!(m.frame_count(), 30);
++    let b = run(&mut m, 30);
++    assert_eq!(a, b);
++    assert_eq!(m.frame_count(), frame_a);
++    assert_eq!(m.snd.oki.rom.len(), 0x40000);
++}
++
++#[test]
++fn bad_states_leave_the_machine_unchanged() {
++    let mut m = latch_machine();
++    run(&mut m, 3);
++    let st = m.save_state();
++    let before = (
++        m.fb.pixels.clone(),
++        m.t_main,
++        m.t_mcu,
++        m.t_sound,
++        m.hw.clone(),
++    );
++    assert!(m.load_state(&st[..st.len() / 2]).is_err());
++    let mut v2 = st.clone();
++    v2[0] = 2; // version (premier entier, codage variable : 1 octet)
++    assert!(m.load_state(&v2).is_err());
++    assert!(m.load_state(&[]).is_err());
++    assert_eq!(
++        (
++            m.fb.pixels.clone(),
++            m.t_main,
++            m.t_mcu,
++            m.t_sound,
++            m.hw.clone()
++        ),
++        before
++    );
++    assert!(m.load_state(&st).is_ok());
++}
++
++#[test]
++fn other_game_is_refused() {
++    let mut g = synthetic_game(&[0x60, 0xFE], &[0x80, 0xFE], &[0x4C, 0x00, 0x80]);
++    g.set = find_set("drgninja").unwrap();
++    let other = Machine::new(g).save_state();
++    let mut m = latch_machine();
++    let err = m.load_state(&other).unwrap_err();
++    assert!(err.contains("drgninja"), "{err}");
++}

@@ -1,0 +1,173 @@
+diff --git a/crates/bd-core/src/lib.rs b/crates/bd-core/src/lib.rs
+index 00f0f65..be9cc39 100644
+--- a/crates/bd-core/src/lib.rs
++++ b/crates/bd-core/src/lib.rs
+@@ -4,10 +4,13 @@
+ pub mod machine;
+ mod sched;
+ pub mod testutil;
++mod video;
+ 
+ #[cfg(test)]
+ mod tests_t700;
+ #[cfg(test)]
+ mod tests_t701;
++#[cfg(test)]
++mod tests_t702;
+ 
+ pub use machine::Machine;
+diff --git a/crates/bd-core/src/machine.rs b/crates/bd-core/src/machine.rs
+index 15a65c3..6acd26d 100644
+--- a/crates/bd-core/src/machine.rs
++++ b/crates/bd-core/src/machine.rs
+@@ -17,7 +17,6 @@ pub struct Machine {
+     pub(crate) sound: R65c02,
+     pub(crate) hw: Hw,
+     pub(crate) snd: SoundHw,
+-    #[allow(dead_code)] // rendu : carte T702
+     pub(crate) gfx: GfxSet,
+     pub(crate) fb: Framebuffer,
+     pub(crate) t_main: Tick,
+@@ -27,7 +26,6 @@ pub struct Machine {
+     pub(crate) next_line: u64,
+     pub(crate) frame: u64,
+     pub(crate) audio: Vec<f32>,
+-    #[allow(dead_code)] // masque de couches : carte T702
+     pub(crate) layers: u32,
+ }
+ 
+@@ -105,7 +103,4 @@ impl Machine {
+     pub fn dips(&self) -> Dips {
+         self.hw.dips
+     }
+-
+-    /// Exécute une trame (carte T702).
+-    pub fn run_frame(&mut self) {}
+ }
+diff --git a/crates/bd-core/src/sched.rs b/crates/bd-core/src/sched.rs
+index f631e61..dc7a7cd 100644
+--- a/crates/bd-core/src/sched.rs
++++ b/crates/bd-core/src/sched.rs
+@@ -5,7 +5,6 @@ use bd_common::clock::{Tick, LINE, LINES_PER_FRAME, MAIN_CLOCK, MCU_CYCLE, SOUND
+ 
+ use crate::machine::Machine;
+ 
+-#[allow(dead_code)] // utilisé par run_frame (carte T702) et les tests
+ impl Machine {
+     /// Exécute tout ce dont l'instant est < `end` : un événement de ligne est traité dès que les trois horloges
+     /// l'ont atteint ; sinon une étape du CPU en retard (égalité : 68000, MCU, son). S'arrête quand la plus petite
+@@ -60,6 +59,9 @@ impl Machine {
+     /// Événement de début de ligne `L = next_line % 272`.
+     fn line_event(&mut self) {
+         let l = self.next_line % LINES_PER_FRAME;
++        if (9..=248).contains(&l) {
++            self.render_screen_line(l as usize - 1);
++        }
+         if l == 248 {
+             self.hw.vblank = true;
+             self.hw.main_irq6 = true;
+@@ -70,4 +72,13 @@ impl Machine {
+         }
+         self.next_line += 1;
+     }
++
++    /// Exécute une trame : jusqu'à l'événement de la ligne 248 compris.
++    pub fn run_frame(&mut self) {
++        let f = self.frame;
++        while self.frame == f {
++            let ev = self.next_line * LINE;
++            self.run_until(ev + 1);
++        }
++    }
+ }
+diff --git a/crates/bd-core/src/tests_t702.rs b/crates/bd-core/src/tests_t702.rs
+new file mode 100644
+index 0000000..770e6a6
+--- /dev/null
++++ b/crates/bd-core/src/tests_t702.rs
+@@ -0,0 +1,39 @@
++//! Tests de la carte T702 : rendu des lignes et run_frame.
++
++use bd_common::clock::LINE;
++use bd_gfx::{LAYER_ALL, LAYER_PF1};
++
++use crate::testutil::synthetic_game;
++use crate::Machine;
++
++#[test]
++fn frame_of_background_colour() {
++    // MOVE.W #$00FF,$310400 (palette[512] = 0x00FF) ; BRA.S *
++    let main = [0x33, 0xFC, 0x00, 0xFF, 0x00, 0x31, 0x04, 0x00, 0x60, 0xFE];
++    let mut m = Machine::new(synthetic_game(&main, &[0x80, 0xFE], &[0x4C, 0x00, 0x80]));
++    m.run_frame();
++    assert_eq!(m.frame_count(), 1);
++    assert!(m.framebuffer().pixels.iter().all(|&p| p == 0xFF0000));
++    assert!(
++        m.t_main >= 248 * LINE && m.t_main < 249 * LINE,
++        "{}",
++        m.t_main
++    );
++    m.set_layer_mask(LAYER_ALL & !LAYER_PF1);
++    m.run_frame();
++    assert!(m.framebuffer().pixels.iter().all(|&p| p == 0));
++    assert_eq!(m.frame_count(), 2);
++    assert!(m.t_main >= (272 + 248) * LINE);
++}
++
++#[test]
++fn flip_comes_from_chip_0() {
++    let mut m = Machine::new(synthetic_game(
++        &[0x60, 0xFE],
++        &[0x80, 0xFE],
++        &[0x4C, 0x00, 0x80],
++    ));
++    assert!(!m.line_view().flip);
++    m.hw.pf[0].ctrl[0] = 0x80;
++    assert!(m.line_view().flip);
++}
+diff --git a/crates/bd-core/src/video.rs b/crates/bd-core/src/video.rs
+new file mode 100644
+index 0000000..ddeac70
+--- /dev/null
++++ b/crates/bd-core/src/video.rs
+@@ -0,0 +1,40 @@
++//! Rendu des lignes dans le framebuffer (spec 04 §Instant du rendu).
++
++use bd_gfx::{render_line, LineView, PfView};
++
++use crate::machine::Machine;
++
++impl Machine {
++    /// Vue de l'état vidéo courant pour `render_line`.
++    pub(crate) fn line_view(&self) -> LineView<'_> {
++        let hw = &self.hw;
++        let pf = |i: usize| PfView {
++            ctrl: hw.pf[i].ctrl,
++            scroll: hw.pf[i].scroll,
++            vram: &hw.pf[i].vram,
++            rowscroll: &hw.pf[i].rowscroll,
++            colscroll: &hw.pf[i].colscroll,
++        };
++        LineView {
++            palette: &hw.palette,
++            palette_ext: &hw.palette_ext,
++            pf: [pf(0), pf(1), pf(2)],
++            sprites: &hw.sprite_buf,
++            pri: hw.pri,
++            flip: hw.pf[0].flip(),
++            frame: self.frame,
++        }
++    }
++
++    /// Compose la ligne écran `y` (8..247) dans la ligne `y - 8` du framebuffer.
++    pub(crate) fn render_screen_line(&mut self, y: usize) {
++        let mut row = [0u32; 256];
++        render_line(&self.gfx, &self.line_view(), y, self.layers, &mut row);
++        self.fb.row_mut(y - 8).copy_from_slice(&row);
++    }
++
++    /// Masque des couches affichées (`LAYER_*` de bd-gfx ; débogage).
++    pub fn set_layer_mask(&mut self, m: u32) {
++        self.layers = m;
++    }
++}

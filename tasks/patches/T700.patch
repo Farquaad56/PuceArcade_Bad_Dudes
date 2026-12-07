@@ -1,0 +1,263 @@
+diff --git a/crates/bd-core/src/lib.rs b/crates/bd-core/src/lib.rs
+index b4fb3ec..d85a672 100644
+--- a/crates/bd-core/src/lib.rs
++++ b/crates/bd-core/src/lib.rs
+@@ -1,2 +1,10 @@
+ //! bd-core : machine, ordonnanceur, son, états, débogage. Cartes T700-T706.
+ #![forbid(unsafe_code)]
++
++pub mod machine;
++pub mod testutil;
++
++#[cfg(test)]
++mod tests_t700;
++
++pub use machine::Machine;
+diff --git a/crates/bd-core/src/machine.rs b/crates/bd-core/src/machine.rs
+new file mode 100644
+index 0000000..15a65c3
+--- /dev/null
++++ b/crates/bd-core/src/machine.rs
+@@ -0,0 +1,111 @@
++//! Machine Bad Dudes : structure, reset, accesseurs (ARCHITECTURE §bd-core).
++
++use bd_bus::{Hw, SoundBus, SoundHw};
++use bd_cart::Game;
++use bd_common::clock::{Tick, SOUND_CYCLE};
++use bd_common::{Dips, Framebuffer, InputPorts};
++use bd_gfx::{GfxSet, LAYER_ALL};
++use bd_mcs51::Mcs51;
++use bd_r65c02::R65c02;
++use puce_m68k::cpu::Cpu;
++
++/// Machine complète : trois CPU, matériel, horloges (base 120 MHz).
++pub struct Machine {
++    pub(crate) game: Game,
++    pub(crate) main: Cpu,
++    pub(crate) mcu: Mcs51,
++    pub(crate) sound: R65c02,
++    pub(crate) hw: Hw,
++    pub(crate) snd: SoundHw,
++    #[allow(dead_code)] // rendu : carte T702
++    pub(crate) gfx: GfxSet,
++    pub(crate) fb: Framebuffer,
++    pub(crate) t_main: Tick,
++    pub(crate) t_mcu: Tick,
++    pub(crate) t_sound: Tick,
++    /// Lignes écoulées depuis le reset (prochain événement de ligne à `next_line * LINE`).
++    pub(crate) next_line: u64,
++    pub(crate) frame: u64,
++    pub(crate) audio: Vec<f32>,
++    #[allow(dead_code)] // masque de couches : carte T702
++    pub(crate) layers: u32,
++}
++
++impl Machine {
++    /// Crée la machine : décode les graphismes, puis reset.
++    pub fn new(game: Game) -> Self {
++        let gfx = GfxSet::decode(&game.chars, &game.tiles1, &game.tiles2, &game.sprites);
++        let mut hw = Hw::new();
++        hw.dips = game.dips;
++        let mut m = Self {
++            main: Cpu::new(),
++            mcu: Mcs51::new(game.mcu.clone()),
++            sound: R65c02::new(),
++            hw,
++            snd: SoundHw::new(game.oki.clone()),
++            gfx,
++            fb: Framebuffer::new(),
++            t_main: 0,
++            t_mcu: 0,
++            t_sound: 0,
++            next_line: 0,
++            frame: 0,
++            audio: Vec::new(),
++            layers: LAYER_ALL,
++            game,
++        };
++        m.reset();
++        m
++    }
++
++    /// Reset : matériel remis à son état initial (mémoires, DIP et entrées conservés), carte son neuve,
++    /// CPU réinitialisés, horloges à zéro (le R65C02 compte ses 7 cycles de reset).
++    pub fn reset(&mut self) {
++        self.hw.reset();
++        self.snd = SoundHw::new(self.game.oki.clone());
++        self.main.reset();
++        self.mcu.reset();
++        let c = self.sound.reset(&mut SoundBus {
++            hw: &mut self.hw,
++            snd: &mut self.snd,
++            rom: &self.game.audiocpu,
++        });
++        self.t_main = 0;
++        self.t_mcu = 0;
++        self.t_sound = Tick::from(c) * SOUND_CYCLE;
++        self.next_line = 0;
++        self.frame = 0;
++        self.audio.clear();
++        self.fb = Framebuffer::new();
++    }
++
++    /// Trames terminées depuis le reset (le compteur avance au début de la ligne 248).
++    pub fn frame_count(&self) -> u64 {
++        self.frame
++    }
++
++    /// Image 256 x 240 (lignes écran 8 à 247).
++    pub fn framebuffer(&self) -> &Framebuffer {
++        &self.fb
++    }
++
++    /// Ajoute à la fin de `out` les échantillons produits (41 666,67 Hz, mono) et vide le tampon interne.
++    pub fn take_audio(&mut self, out: &mut Vec<f32>) {
++        out.append(&mut self.audio);
++    }
++
++    pub fn set_inputs(&mut self, p: InputPorts) {
++        self.hw.inputs = p;
++    }
++
++    pub fn set_dips(&mut self, d: Dips) {
++        self.hw.dips = d;
++    }
++
++    pub fn dips(&self) -> Dips {
++        self.hw.dips
++    }
++
++    /// Exécute une trame (carte T702).
++    pub fn run_frame(&mut self) {}
++}
+diff --git a/crates/bd-core/src/tests_t700.rs b/crates/bd-core/src/tests_t700.rs
+new file mode 100644
+index 0000000..08c9b96
+--- /dev/null
++++ b/crates/bd-core/src/tests_t700.rs
+@@ -0,0 +1,74 @@
++//! Tests de la carte T700 : construction, reset, accesseurs.
++
++use bd_bus::MainBus;
++use bd_common::{Dips, InputPorts};
++
++use crate::testutil::synthetic_game;
++use crate::Machine;
++
++pub(crate) fn idle() -> Machine {
++    Machine::new(synthetic_game(
++        &[0x60, 0xFE],
++        &[0x80, 0xFE],
++        &[0x4C, 0x00, 0x80],
++    ))
++}
++
++#[test]
++fn new_machine_is_blank() {
++    let mut m = idle();
++    assert_eq!(m.frame_count(), 0);
++    assert_eq!(m.framebuffer().pixels.len(), 256 * 240);
++    let mut out = Vec::new();
++    m.take_audio(&mut out);
++    assert!(out.is_empty());
++}
++
++#[test]
++fn reset_vectors_of_the_three_cpus() {
++    let mut m = idle();
++    let clocks = m.main.step(&mut MainBus {
++        hw: &mut m.hw,
++        rom: &m.game.maincpu,
++    });
++    assert_eq!(clocks, 40);
++    assert_eq!(m.main.state().ssp, 0x00FF_C000);
++    assert_eq!(m.main.state().pc, 0x404);
++    assert_eq!(m.sound.pc, 0x8000);
++    assert_eq!(m.mcu.state.pc, 0);
++    assert_eq!(m.t_sound, 7 * bd_common::clock::SOUND_CYCLE);
++}
++
++#[test]
++fn synthetic_game_layout() {
++    let g = synthetic_game(&[0x60, 0xFE], &[0x80, 0xFE], &[0x4C, 0x00, 0x80]);
++    assert_eq!(
++        &g.maincpu[0..8],
++        &[0x00, 0xFF, 0xC0, 0x00, 0x00, 0x00, 0x04, 0x00]
++    );
++    assert_eq!(&g.maincpu[0x78..0x7C], &[0x00, 0x00, 0x05, 0x00]);
++    assert_eq!(&g.maincpu[0x500..0x502], &[0x4E, 0x73]);
++    assert_eq!(&g.maincpu[0x400..0x402], &[0x60, 0xFE]);
++    assert_eq!(&g.mcu[0..2], &[0x80, 0xFE]);
++    assert_eq!(&g.audiocpu[0x8000..0x8003], &[0x4C, 0x00, 0x80]);
++    assert_eq!(
++        &g.audiocpu[0xFFFA..0x10000],
++        &[0x00, 0x80, 0x00, 0x80, 0x00, 0x80]
++    );
++    assert_eq!(g.maincpu.len(), 0x60000);
++    assert_eq!(g.set.name, "baddudes");
++}
++
++#[test]
++fn dips_and_inputs_survive_reset() {
++    let mut m = idle();
++    m.set_dips(Dips { dsw: 0x7FFF });
++    let p = InputPorts {
++        inputs: 0xFFEF,
++        system: 0x7B,
++    };
++    m.set_inputs(p);
++    m.reset();
++    assert_eq!(m.dips().dsw, 0x7FFF);
++    assert_eq!(m.hw.inputs, p);
++}
+diff --git a/crates/bd-core/src/testutil.rs b/crates/bd-core/src/testutil.rs
+new file mode 100644
+index 0000000..173fa3a
+--- /dev/null
++++ b/crates/bd-core/src/testutil.rs
+@@ -0,0 +1,45 @@
++//! Jeu synthétique pour les tests sans ROM réelle (ARCHITECTURE §bd-core).
++
++use bd_cart::romset::find_set;
++use bd_cart::Game;
++use bd_common::Dips;
++
++/// Jeu `baddudes` aux régions à zéro, avec les programmes posés :
++/// - `main` à 0x400 de `maincpu` ; SSP = 0x00FFC000, PC = 0x400 ; vecteurs 24 à 31 -> 0x500 (RTE) ;
++/// - `mcu` à 0 de `mcu` ;
++/// - `sound` à 0x8000 de `audiocpu` ; si `sound` fait moins de 0x8000 octets, vecteurs 0xFFFA-0xFFFF = 0x8000.
++pub fn synthetic_game(main: &[u8], mcu: &[u8], sound: &[u8]) -> Game {
++    let mut maincpu = vec![0u8; 0x60000];
++    maincpu[0..4].copy_from_slice(&0x00FF_C000u32.to_be_bytes());
++    maincpu[4..8].copy_from_slice(&0x0000_0400u32.to_be_bytes());
++    for v in 24..32 {
++        maincpu[v * 4..v * 4 + 4].copy_from_slice(&0x0000_0500u32.to_be_bytes());
++    }
++    maincpu[0x500..0x502].copy_from_slice(&[0x4E, 0x73]);
++    maincpu[0x400..0x400 + main.len()].copy_from_slice(main);
++
++    let mut mcu_rom = vec![0u8; 0x1000];
++    mcu_rom[..mcu.len()].copy_from_slice(mcu);
++
++    let mut audiocpu = vec![0u8; 0x10000];
++    audiocpu[0x8000..0x8000 + sound.len()].copy_from_slice(sound);
++    if sound.len() < 0x8000 {
++        for v in [0xFFFA, 0xFFFC, 0xFFFE] {
++            audiocpu[v] = 0x00;
++            audiocpu[v + 1] = 0x80;
++        }
++    }
++
++    Game {
++        set: find_set("baddudes").expect("set baddudes"),
++        maincpu,
++        audiocpu,
++        mcu: mcu_rom,
++        chars: vec![0; 0x10000],
++        tiles1: vec![0; 0x40000],
++        tiles2: vec![0; 0x20000],
++        sprites: vec![0; 0x80000],
++        oki: vec![0; 0x40000],
++        dips: Dips::default(),
++    }
++}

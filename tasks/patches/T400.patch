@@ -1201,6 +1201,14 @@ index 0000000..94587e1
 +
 +    assert_eq!(fail, 0, "{} scenarios failed", fail);
 +}
+diff --git a/metrics/oki.baseline.json b/metrics/oki.baseline.json
+new file mode 100644
+index 0000000..470ed70
+--- /dev/null
++++ b/metrics/oki.baseline.json
+@@ -0,0 +1 @@
++{"pass": 7, "fail": 0, "total": 7}
+\ No newline at end of file
 diff --git a/metrics/oki.json b/metrics/oki.json
 new file mode 100644
 index 0000000..470ed70

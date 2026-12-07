@@ -1,0 +1,257 @@
+diff --git a/crates/bd-cart/src/game.rs b/crates/bd-cart/src/game.rs
+index 3dcdd2d..775dd76 100644
+--- a/crates/bd-cart/src/game.rs
++++ b/crates/bd-cart/src/game.rs
+@@ -9,87 +9,49 @@ use crate::source::sources_for;
+ use bd_common::Dips;
+ 
+ /// Jeu chargé en mémoire (toutes les régions construites).
+-#[derive(Debug)]
++#[derive(Clone, Debug)]
+ pub struct Game {
+     pub set: &'static RomSet,
+-    pub maincpu: Vec<u8>,    // 0x30000
+-    pub sub: Vec<u8>,        // 0x4000
+-    pub soundcpu: Vec<u8>,   // 0x10000
+-    pub chars: Vec<u8>,      // 0x8000
+-    pub tiles: Vec<u8>,      // 0x40000
+-    pub sprites: Vec<u8>,    // 0x80000
+-    pub adpcm: [Vec<u8>; 2], // 0x10000 chacune
++    pub maincpu: Vec<u8>,  // 0x60000, octets dans l'ordre du bus (big-endian)
++    pub audiocpu: Vec<u8>, // 0x10000
++    pub mcu: Vec<u8>,      // 0x1000
++    pub chars: Vec<u8>,    // 0x10000
++    pub tiles1: Vec<u8>,   // 0x40000
++    pub tiles2: Vec<u8>,   // 0x20000
++    pub sprites: Vec<u8>,  // 0x80000
++    pub oki: Vec<u8>,      // 0x40000
+     pub dips: Dips,
+ }
+ 
+ /// Charge un jeu complet à partir de la configuration.
+ pub fn load_game(cfg: &Config, name: &str) -> Result<Game, CartError> {
+-    let set = find_set(name).ok_or_else(|| CartError::UnknownGame(name.to_string()))?;
+-
+-    if !set.supported() {
+-        return Err(CartError::UnknownGame(name.to_string()));
+-    }
+-
++    let set = find_set(name)
++        .filter(|s| s.supported())
++        .ok_or_else(|| CartError::UnknownGame(name.to_string()))?;
+     let src = sources_for(cfg, set);
+-
+-    // Construire chaque région
+-    fn build(
+-        set: &str,
+-        region_name: &str,
+-        cfg: &Config,
+-        src: &crate::source::ChainSource,
+-    ) -> Result<Vec<u8>, CartError> {
+-        let s = find_set(set).unwrap();
+-        let region = s
+-            .region(region_name)
+-            .ok_or_else(|| CartError::MissingFile {
+-                set: set.to_string(),
+-                file: region_name.to_string(),
+-                crc: 0,
+-            })?;
+-        build_region(set, region, src, cfg.allow_bad_crc)
+-    }
+-
+-    let maincpu = build(name, "maincpu", cfg, &src)?;
+-    let sub = build(name, "sub", cfg, &src)?;
+-    let soundcpu = build(name, "soundcpu", cfg, &src)?;
+-    let chars = build(name, "chars", cfg, &src)?;
+-    let tiles = build(name, "tiles", cfg, &src)?;
+-    let sprites = build(name, "sprites", cfg, &src)?;
+-
+-    // adpcm1 -> adpcm[0], adpcm2 -> adpcm[1]
+-    let adpcm0 = build(name, "adpcm1", cfg, &src)?;
+-    let adpcm1 = build(name, "adpcm2", cfg, &src)?;
+-
+-    // DIPs : ceux de la config pour ce set, sinon défaut
+-    let dips = cfg.dips.get(name).copied().unwrap_or(Dips::default());
+-
++    let build = |region: &str| -> Result<Vec<u8>, CartError> {
++        let r = set
++            .region(region)
++            .ok_or_else(|| CartError::UnknownGame(name.to_string()))?;
++        build_region(name, r, &src, cfg.allow_bad_crc)
++    };
+     Ok(Game {
+         set,
+-        maincpu,
+-        sub,
+-        soundcpu,
+-        chars,
+-        tiles,
+-        sprites,
+-        adpcm: [adpcm0, adpcm1],
+-        dips,
++        maincpu: build("maincpu")?,
++        audiocpu: build("audiocpu")?,
++        mcu: build("mcu")?,
++        chars: build("char")?,
++        tiles1: build("tiles1")?,
++        tiles2: build("tiles2")?,
++        sprites: build("sprites")?,
++        oki: build("oki")?,
++        dips: cfg.dips.get(name).copied().unwrap_or_default(),
+     })
+ }
+ 
+ /// Vérifie si les fichiers ROM pour un jeu sont présents (zip ou dossier).
+ pub fn rom_present(cfg: &Config, name: &str) -> bool {
+-    let zip_path = cfg.roms_dir.join(format!("{}.zip", name));
+-    if zip_path.exists() {
+-        return true;
+-    }
+-
+-    let dir_path = cfg.roms_dir.join(name);
+-    if dir_path.is_dir() {
+-        return true;
+-    }
+-
+-    false
++    cfg.roms_dir.join(format!("{name}.zip")).exists() || cfg.roms_dir.join(name).is_dir()
+ }
+ 
+ #[cfg(test)]
+@@ -104,66 +66,95 @@ mod tests {
+             roms_dir,
+             saves_dir: PathBuf::from("saves"),
+             mame: None,
+-            game: "ddragon".to_string(),
+-            allow_bad_crc: false,
++            game: "baddudes".to_string(),
++            allow_bad_crc: true,
+             dips: std::collections::BTreeMap::new(),
+         }
+     }
+ 
++    /// Dossier `baddudes/` avec tous les fichiers du set (contenu factice de la bonne taille).
++    fn fake_roms(tmp: &TempDir) {
++        let dir = tmp.path().join("baddudes");
++        fs::create_dir(&dir).unwrap();
++        for region in find_set("baddudes").unwrap().regions {
++            for rom in region.roms {
++                fs::write(dir.join(rom.file), vec![0x11u8; rom.file_len as usize]).unwrap();
++            }
++        }
++    }
++
+     #[test]
+-    fn load_game_unknown_name() {
++    fn load_game_region_sizes() {
+         let tmp = TempDir::new().unwrap();
++        fake_roms(&tmp);
+         let cfg = make_config(tmp.path().to_path_buf());
+-
+-        let result = load_game(&cfg, "zzz");
+-        assert!(matches!(result, Err(CartError::UnknownGame(_))));
++        let g = load_game(&cfg, "baddudes").unwrap();
++        assert_eq!(g.set.name, "baddudes");
++        assert_eq!(g.maincpu.len(), 0x60000);
++        assert_eq!(g.audiocpu.len(), 0x10000);
++        assert_eq!(g.mcu.len(), 0x1000);
++        assert_eq!(g.chars.len(), 0x10000);
++        assert_eq!(g.tiles1.len(), 0x40000);
++        assert_eq!(g.tiles2.len(), 0x20000);
++        assert_eq!(g.sprites.len(), 0x80000);
++        assert_eq!(g.oki.len(), 0x40000);
++        assert_eq!(g.dips.dsw, 0xFFFF);
++        assert_eq!(g.mcu[0], 0x11);
++        assert_eq!(g.audiocpu[0x8000], 0x11);
+     }
+ 
+     #[test]
+-    fn load_game_unsupported_set() {
++    fn load_game_dips_from_config() {
+         let tmp = TempDir::new().unwrap();
+-        let cfg = make_config(tmp.path().to_path_buf());
+-
+-        // ddragonbl est listé mais non pris en charge (regions vides)
+-        let result = load_game(&cfg, "ddragonbl");
+-        assert!(matches!(result, Err(CartError::UnknownGame(_))));
++        fake_roms(&tmp);
++        let mut cfg = make_config(tmp.path().to_path_buf());
++        cfg.dips
++            .insert("baddudes".to_string(), Dips { dsw: 0x7FFF });
++        assert_eq!(load_game(&cfg, "baddudes").unwrap().dips.dsw, 0x7FFF);
+     }
+ 
+     #[test]
+-    fn rom_present_zip() {
++    fn load_game_unknown_or_unsupported() {
+         let tmp = TempDir::new().unwrap();
+-        fs::write(tmp.path().join("ddragon.zip"), []).unwrap();
+         let cfg = make_config(tmp.path().to_path_buf());
+-
+-        assert!(rom_present(&cfg, "ddragon"));
+-        assert!(!rom_present(&cfg, "other"));
++        for name in ["zzz", "hbarrel", "drgninjab"] {
++            assert!(
++                matches!(load_game(&cfg, name), Err(CartError::UnknownGame(_))),
++                "{name}"
++            );
++        }
+     }
+ 
+     #[test]
+-    fn rom_present_dir() {
++    fn load_game_missing_file() {
+         let tmp = TempDir::new().unwrap();
+-        fs::create_dir(tmp.path().join("ddragon")).unwrap();
+         let cfg = make_config(tmp.path().to_path_buf());
+-
+-        assert!(rom_present(&cfg, "ddragon"));
++        assert!(matches!(
++            load_game(&cfg, "baddudes"),
++            Err(CartError::MissingFile { .. })
++        ));
+     }
+ 
+     #[test]
+-    fn rom_not_present() {
++    fn rom_present_zip_or_dir() {
+         let tmp = TempDir::new().unwrap();
+         let cfg = make_config(tmp.path().to_path_buf());
+-
+-        assert!(!rom_present(&cfg, "ddragon"));
++        assert!(!rom_present(&cfg, "baddudes"));
++        fs::write(tmp.path().join("baddudes.zip"), []).unwrap();
++        assert!(rom_present(&cfg, "baddudes"));
++        fs::create_dir(tmp.path().join("drgninja")).unwrap();
++        assert!(rom_present(&cfg, "drgninja"));
+     }
+ 
+-    // Test avec ROM réelle (nécessite dd.toml et fichiers ROM)
++    // Test avec les ROM réelles (nécessite bd.toml à la racine du dépôt)
+     #[test]
+     #[ignore]
+     fn load_game_with_real_roms() {
+-        let cfg = Config::load(Path::new("dd.toml")).expect("dd.toml doit exister");
+-        let game = load_game(&cfg, "ddragon").expect("chargement ddragon doit réussir");
+-
+-        assert_eq!(game.maincpu.len(), 0x30000);
+-        assert_eq!(game.sub.len(), 0x4000);
++        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bd.toml");
++        let mut cfg = Config::load(&root).expect("bd.toml doit exister");
++        cfg.allow_bad_crc = false;
++        let game = load_game(&cfg, "baddudes").expect("chargement baddudes");
++        assert_eq!(game.maincpu.len(), 0x60000);
++        assert!(game.mcu[0..3].iter().any(|&b| b != 0));
+     }
+ }
+diff --git a/crates/bd-cart/src/lib.rs b/crates/bd-cart/src/lib.rs
+index 7e6c3de..d08044d 100644
+--- a/crates/bd-cart/src/lib.rs
++++ b/crates/bd-cart/src/lib.rs
+@@ -15,3 +15,6 @@ pub mod romset;
+ #[rustfmt::skip]
+ pub mod romsets_data;
+ pub mod source;
++
++pub use config::Config;
++pub use game::{load_game, Game};

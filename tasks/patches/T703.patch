@@ -1,0 +1,112 @@
+diff --git a/crates/bd-core/src/lib.rs b/crates/bd-core/src/lib.rs
+index be9cc39..da02898 100644
+--- a/crates/bd-core/src/lib.rs
++++ b/crates/bd-core/src/lib.rs
+@@ -12,5 +12,7 @@ mod tests_t700;
+ mod tests_t701;
+ #[cfg(test)]
+ mod tests_t702;
++#[cfg(test)]
++mod tests_t703;
+ 
+ pub use machine::Machine;
+diff --git a/crates/bd-core/src/sched.rs b/crates/bd-core/src/sched.rs
+index dc7a7cd..b2fa36b 100644
+--- a/crates/bd-core/src/sched.rs
++++ b/crates/bd-core/src/sched.rs
+@@ -1,5 +1,6 @@
+ //! Ordonnanceur (ARCHITECTURE §Ordonnanceur et §Événement de ligne).
+ 
++use bd_bus::advance_audio;
+ use bd_bus::{MainBus, McuBus, SoundBus};
+ use bd_common::clock::{Tick, LINE, LINES_PER_FRAME, MAIN_CLOCK, MCU_CYCLE, SOUND_CYCLE};
+ 
+@@ -48,6 +49,10 @@ impl Machine {
+ 
+     /// Une instruction du R65C02 son.
+     pub(crate) fn step_sound(&mut self) {
++        advance_audio(&mut self.snd, self.t_sound, &mut self.audio);
++        self.sound.set_nmi(self.hw.sound_pending);
++        self.sound
++            .set_irq(self.snd.ym2203.irq() || self.snd.ym3812.irq());
+         let cycles = self.sound.step(&mut SoundBus {
+             hw: &mut self.hw,
+             snd: &mut self.snd,
+@@ -59,6 +64,7 @@ impl Machine {
+     /// Événement de début de ligne `L = next_line % 272`.
+     fn line_event(&mut self) {
+         let l = self.next_line % LINES_PER_FRAME;
++        advance_audio(&mut self.snd, self.next_line * LINE, &mut self.audio);
+         if (9..=248).contains(&l) {
+             self.render_screen_line(l as usize - 1);
+         }
+diff --git a/crates/bd-core/src/tests_t703.rs b/crates/bd-core/src/tests_t703.rs
+new file mode 100644
+index 0000000..5ae8a59
+--- /dev/null
++++ b/crates/bd-core/src/tests_t703.rs
+@@ -0,0 +1,64 @@
++//! Tests de la carte T703 : son dans la machine (latch, NMI, IRQ des YM, audio).
++
++use crate::testutil::synthetic_game;
++use crate::Machine;
++
++/// Image son de 0x8000 octets (adresses 0x8000-0xFFFF) : `code` à 0x8000, `isr` à 0x8010 ou 0x8020, vecteurs.
++fn sound_image(code: &[u8], at: usize, isr: &[u8], nmi: u16, irq: u16) -> Vec<u8> {
++    let mut s = vec![0u8; 0x8000];
++    s[..code.len()].copy_from_slice(code);
++    s[at - 0x8000..at - 0x8000 + isr.len()].copy_from_slice(isr);
++    s[0x7FFA..0x7FFC].copy_from_slice(&nmi.to_le_bytes());
++    s[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes());
++    s[0x7FFE..0x8000].copy_from_slice(&irq.to_le_bytes());
++    s
++}
++
++#[test]
++fn silent_audio_cadence() {
++    let mut m = crate::tests_t701::counters();
++    let mut out = Vec::new();
++    m.run_frame();
++    m.take_audio(&mut out);
++    assert_eq!(out.len(), 661);
++    assert!(out.iter().all(|&v| v == 0.0));
++    m.run_frame();
++    m.take_audio(&mut out);
++    assert_eq!(out.len(), 661 + 725);
++}
++
++#[test]
++fn latch_raises_nmi() {
++    let main = [0x33, 0xFC, 0x00, 0x42, 0x00, 0x30, 0xC0, 0x14, 0x60, 0xFE];
++    // NMI : LDA $3000 ; STA $00 ; RTI
++    let snd = sound_image(
++        &[0x4C, 0x00, 0x80],
++        0x8010,
++        &[0xAD, 0x00, 0x30, 0x85, 0x00, 0x40],
++        0x8010,
++        0x8000,
++    );
++    let mut m = Machine::new(synthetic_game(&main, &[0x80, 0xFE], &snd));
++    m.run_frame();
++    assert_eq!(m.snd.ram[0], 0x42);
++    assert!(!m.hw.sound_pending);
++}
++
++#[test]
++fn ym2203_timer_irq() {
++    // 0x8000 : registre 0x24 = 0xC0, 0x27 = 0x15 (timer A, IRQ A), CLI, boucle
++    let code = [
++        0xA9, 0x24, 0x8D, 0x00, 0x08, 0xA9, 0xC0, 0x8D, 0x01, 0x08, 0xA9, 0x27, 0x8D, 0x00, 0x08,
++        0xA9, 0x15, 0x8D, 0x01, 0x08, 0x58, 0x4C, 0x15, 0x80,
++    ];
++    // 0x8020 : acquitte et recharge (0x27 = 0x15), INC $01, RTI
++    let isr = [
++        0xA9, 0x27, 0x8D, 0x00, 0x08, 0xA9, 0x15, 0x8D, 0x01, 0x08, 0xE6, 0x01, 0x40,
++    ];
++    let snd = sound_image(&code, 0x8020, &isr, 0x8000, 0x8020);
++    let mut m = Machine::new(synthetic_game(&[0x60, 0xFE], &[0x80, 0xFE], &snd));
++    for _ in 0..3 {
++        m.run_frame();
++    }
++    assert!(m.snd.ram[1] >= 2, "{}", m.snd.ram[1]);
++}
