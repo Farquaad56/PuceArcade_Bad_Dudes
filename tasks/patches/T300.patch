@@ -1,0 +1,1266 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 13c3a01..9d81f04 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -529,6 +529,7 @@ dependencies = [
+ name = "bd-mcs51"
+ version = "0.1.0"
+ dependencies = [
++ "bincode",
+  "serde",
+ ]
+ 
+diff --git a/crates/bd-mcs51/Cargo.toml b/crates/bd-mcs51/Cargo.toml
+index 1ae1b00..a5dbb1c 100644
+--- a/crates/bd-mcs51/Cargo.toml
++++ b/crates/bd-mcs51/Cargo.toml
+@@ -6,3 +6,6 @@ license-file.workspace = true
+ 
+ [dependencies]
+ serde = { workspace = true }
++
++[dev-dependencies]
++bincode = { workspace = true }
+diff --git a/crates/bd-mcs51/src/lib.rs b/crates/bd-mcs51/src/lib.rs
+index e84254d..7644cf4 100644
+--- a/crates/bd-mcs51/src/lib.rs
++++ b/crates/bd-mcs51/src/lib.rs
+@@ -1,2 +1,25 @@
+ //! bd-mcs51 : MCU i8751 (cœur MCS-51 repris de PuceArcade_System16). spec: docs/spec/11-mcs51.md. Cartes T300-T302.
+ #![forbid(unsafe_code)]
++
++mod mcs51;
++
++pub use mcs51::{
++    Mcs51, Mcs51Io, Mcs51State, ACC, B, DPH, DPL, IE, IP, P0, P1, P2, P3, PSW, SP, TCON, TMOD,
++};
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn initial_state() {
++        let m = Mcs51::new(vec![0; 4096]);
++        assert_eq!(m.state.pc, 0);
++        assert_eq!(m.sfr(SP), 0x07);
++        for port in [P0, P1, P2, P3] {
++            assert_eq!(m.sfr(port), 0xFF);
++        }
++        assert_eq!(m.state.iram.len(), 128);
++        assert!(m.state.is_coherent());
++    }
++}
+diff --git a/crates/bd-mcs51/src/mcs51/exec.rs b/crates/bd-mcs51/src/mcs51/exec.rs
+new file mode 100644
+index 0000000..08e4557
+--- /dev/null
++++ b/crates/bd-mcs51/src/mcs51/exec.rs
+@@ -0,0 +1,262 @@
++//! Décodage et exécution des instructions MCS-51.
++
++use super::{Mcs51, Mcs51Io, B, PSW};
++
++/// Opérande des colonnes 4 à F : immédiat, direct, @Ri ou Rn.
++#[derive(Clone, Copy)]
++enum Operand {
++    Immediate(u8),
++    Direct(u8),
++    Indirect(u8),
++    Register(u8),
++}
++
++impl Mcs51 {
++    fn operand(&mut self, op: u8) -> Operand {
++        match op & 0x0F {
++            4 => Operand::Immediate(self.fetch()),
++            5 => Operand::Direct(self.fetch()),
++            n @ (6 | 7) => Operand::Indirect(self.reg(n & 1)),
++            n => Operand::Register(n & 7),
++        }
++    }
++
++    fn load<I: Mcs51Io>(&mut self, io: &mut I, from: Operand) -> u8 {
++        match from {
++            Operand::Direct(a) => self.read_direct(io, a),
++            other => self.load_latch(other),
++        }
++    }
++
++    /// Valeur avant modification (un port donne son registre).
++    fn load_latch(&self, from: Operand) -> u8 {
++        match from {
++            Operand::Immediate(v) => v,
++            Operand::Direct(a) => self.read_latch(a),
++            Operand::Indirect(a) => self.indirect(a),
++            Operand::Register(n) => self.reg(n),
++        }
++    }
++
++    fn store<I: Mcs51Io>(&mut self, io: &mut I, to: Operand, value: u8) {
++        match to {
++            Operand::Immediate(_) => {}
++            Operand::Direct(a) => self.write_direct(io, a, value),
++            Operand::Indirect(a) => self.set_indirect(a, value),
++            Operand::Register(n) => self.set_reg(n, value),
++        }
++    }
++
++    pub(super) fn jump_if(&mut self, taken: bool, offset: u8) {
++        if taken {
++            let delta = i16::from(offset as i8);
++            self.state.pc = self.state.pc.wrapping_add_signed(delta);
++        }
++    }
++
++    pub(super) fn execute<I: Mcs51Io>(&mut self, io: &mut I) -> u32 {
++        let op = self.fetch();
++        if op & 0x0F == 1 {
++            return self.page_jump(op);
++        }
++        match op & 0x0F {
++            0 => return self.column0(io, op),
++            2 => return self.column2(io, op),
++            3 => return self.column3(io, op),
++            _ => {}
++        }
++        match op >> 4 {
++            0x0 | 0x1 => self.increment(io, op),
++            0x2 | 0x3 | 0x9 => self.arithmetic(io, op),
++            0x4..=0x6 => self.logic_acc(io, op),
++            0x7 | 0x8 | 0xA => self.moves(io, op),
++            0xB => self.compare_jump(io, op),
++            0xC | 0xD => self.exchange_group(io, op),
++            _ => self.move_acc(io, op),
++        }
++    }
++
++    /// ORL (4x), ANL (5x), XRL (6x).
++    pub(super) fn combine(op: u8, a: u8, b: u8) -> u8 {
++        match op >> 4 {
++            4 => a | b,
++            5 => a & b,
++            _ => a ^ b,
++        }
++    }
++
++    fn increment<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        let delta = if op < 0x10 { 1 } else { 0xFF };
++        if op & 0x0F == 4 {
++            self.set_acc(self.acc().wrapping_add(delta));
++        } else {
++            let target = self.operand(op);
++            let value = self.load_latch(target).wrapping_add(delta);
++            self.store(io, target, value);
++        }
++        1
++    }
++
++    /// ADD (2x), ADDC (3x), SUBB (9x).
++    fn arithmetic<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        let from = self.operand(op);
++        let value = self.load(io, from);
++        let a = self.acc();
++        let carry = i16::from(op >> 4 != 2 && self.carry());
++        let sign: i16 = if op >> 4 == 9 { -1 } else { 1 };
++        let sum = |x: i16, y: i16| x + sign * (y + carry);
++        let full = sum(i16::from(a), i16::from(value));
++        let nibble = sum(i16::from(a & 0x0F), i16::from(value & 0x0F));
++        let signed = sum(i16::from(a as i8), i16::from(value as i8));
++        self.set_carry(!(0..=0xFF).contains(&full));
++        self.set_flag(0x40, !(0..=0x0F).contains(&nibble));
++        self.set_flag(0x04, !(-128..=127).contains(&signed));
++        self.set_acc(full as u8);
++        1
++    }
++
++    fn logic_acc<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        let from = self.operand(op);
++        let value = self.load(io, from);
++        self.set_acc(Self::combine(op, self.acc(), value));
++        1
++    }
++
++    /// 74-7F (MOV x,#), 84-8F (DIV, MOV dir,x), A4-AF (MUL, MOV x,dir).
++    fn moves<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        match op {
++            0x74 => {
++                let value = self.fetch();
++                self.set_acc(value);
++                1
++            }
++            0x75..=0x7F => {
++                let target = self.operand(op);
++                let value = self.fetch();
++                self.store(io, target, value);
++                1 + u32::from(op == 0x75)
++            }
++            0x84 => self.divide(),
++            0x85..=0x8F => {
++                // MOV dir,dir : la source vient avant la destination
++                let from = self.operand(op);
++                let value = self.load(io, from);
++                let to = self.fetch();
++                self.write_direct(io, to, value);
++                2
++            }
++            0xA4 => self.multiply(),
++            0xA5 => 1,
++            _ => {
++                let target = self.operand(op);
++                let from = self.fetch();
++                let value = self.read_direct(io, from);
++                self.store(io, target, value);
++                2
++            }
++        }
++    }
++
++    fn multiply(&mut self) -> u32 {
++        let product = u16::from(self.acc()) * u16::from(self.sfr(B));
++        let [high, low] = product.to_be_bytes();
++        self.set_acc(low);
++        self.set_sfr(B, high);
++        self.set_carry(false);
++        self.set_flag(0x04, high != 0);
++        4
++    }
++
++    fn divide(&mut self) -> u32 {
++        let (a, b) = (self.acc(), self.sfr(B));
++        if let (Some(q), Some(r)) = (a.checked_div(b), a.checked_rem(b)) {
++            self.set_acc(q);
++            self.set_sfr(B, r);
++        }
++        self.set_carry(false);
++        self.set_flag(0x04, b == 0);
++        4
++    }
++
++    /// CJNE : A,# (B4) ; A,dir (B5) ; @Ri,# et Rn,#.
++    fn compare_jump<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        let (left, right) = if op & 0x0F < 6 {
++            let from = self.operand(op);
++            (self.acc(), self.load(io, from))
++        } else {
++            let target = self.operand(op);
++            let left = self.load(io, target);
++            (left, self.fetch())
++        };
++        let offset = self.fetch();
++        self.set_carry(left < right);
++        self.jump_if(left != right, offset);
++        2
++    }
++
++    /// C4-CF (SWAP, XCH) et D4-DF (DA, DJNZ, XCHD).
++    fn exchange_group<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        match op {
++            0xC4 => self.set_acc(self.acc().rotate_left(4)),
++            0xC5..=0xCF => {
++                let target = self.operand(op);
++                let value = self.load(io, target);
++                let acc = self.acc();
++                self.store(io, target, acc);
++                self.set_acc(value);
++            }
++            0xD4 => self.decimal_adjust(),
++            0xD6 | 0xD7 => {
++                let addr = self.reg(op & 1);
++                let (a, m) = (self.acc(), self.indirect(addr));
++                self.set_acc((a & 0xF0) | (m & 0x0F));
++                self.set_indirect(addr, (m & 0xF0) | (a & 0x0F));
++            }
++            _ => return self.decrement_jump(io, op),
++        }
++        1
++    }
++
++    /// DJNZ dir (D5) et DJNZ Rn (D8-DF).
++    fn decrement_jump<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        let target = self.operand(op);
++        let value = self.load_latch(target).wrapping_sub(1);
++        self.store(io, target, value);
++        let offset = self.fetch();
++        self.jump_if(value != 0, offset);
++        2
++    }
++
++    fn decimal_adjust(&mut self) {
++        let mut value = u16::from(self.acc());
++        if value & 0x0F > 9 || self.sfr(PSW) & 0x40 != 0 {
++            value += 0x06;
++        }
++        if value & 0x1F0 > 0x90 || self.carry() {
++            value += 0x60;
++        }
++        if value > 0xFF {
++            self.set_carry(true);
++        }
++        self.set_acc(value as u8);
++    }
++
++    /// E4-EF (CLR A, MOV A,x) et F4-FF (CPL A, MOV x,A).
++    fn move_acc<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        match op {
++            0xE4 => self.set_acc(0),
++            0xF4 => self.set_acc(!self.acc()),
++            0xE5..=0xEF => {
++                let from = self.operand(op);
++                let value = self.load(io, from);
++                self.set_acc(value);
++            }
++            _ => {
++                let target = self.operand(op);
++                let acc = self.acc();
++                self.store(io, target, acc);
++            }
++        }
++        1
++    }
++}
+diff --git a/crates/bd-mcs51/src/mcs51/flow.rs b/crates/bd-mcs51/src/mcs51/flow.rs
+new file mode 100644
+index 0000000..8433d12
+--- /dev/null
++++ b/crates/bd-mcs51/src/mcs51/flow.rs
+@@ -0,0 +1,204 @@
++//! Colonnes 0 à 3 du décodage MCS-51 : sauts, appels, pile, bits, rotations, MOVX et MOVC.
++
++use super::{Mcs51, Mcs51Io};
++
++impl Mcs51 {
++    /// AJMP et ACALL : 11 bits dans la page de 2 Ko courante.
++    pub(super) fn page_jump(&mut self, op: u8) -> u32 {
++        let low = self.fetch();
++        if op & 0x10 != 0 {
++            self.push_pc();
++        }
++        let page = self.state.pc & 0xF800;
++        self.state.pc = page | (u16::from(op & 0xE0) << 3) | u16::from(low);
++        2
++    }
++
++    pub(super) fn column0<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        match op {
++            0x00 => return 1,
++            0x10 | 0x20 | 0x30 => self.bit_jump(io, op),
++            0x40..=0x80 => self.relative_jump(op),
++            0x90 => {
++                let high = self.fetch();
++                let low = self.fetch();
++                self.set_dptr(u16::from_be_bytes([high, low]));
++            }
++            0xA0 | 0xB0 => {
++                let bit = self.fetch();
++                let other = !self.read_bit(io, bit);
++                let carry = self.carry();
++                self.set_carry(if op == 0xA0 {
++                    carry | other
++                } else {
++                    carry & other
++                });
++            }
++            0xC0 => {
++                let addr = self.fetch();
++                let value = self.read_direct(io, addr);
++                self.push(value);
++            }
++            0xD0 => {
++                let addr = self.fetch();
++                let value = self.pop();
++                self.write_direct(io, addr, value);
++            }
++            0xE0 => {
++                let value = io.xdata_read(self.dptr());
++                self.set_acc(value);
++            }
++            _ => io.xdata_write(self.dptr(), self.acc()),
++        }
++        2
++    }
++
++    /// JBC, JB, JNB.
++    fn bit_jump<I: Mcs51Io>(&mut self, io: &mut I, op: u8) {
++        let bit = self.fetch();
++        let offset = self.fetch();
++        let set = if op == 0x10 {
++            let (addr, mask) = Self::bit_place(bit);
++            self.read_latch(addr) & mask != 0
++        } else {
++            self.read_bit(io, bit)
++        };
++        if op == 0x10 && set {
++            self.write_bit(io, bit, false);
++        }
++        self.jump_if(set == (op != 0x30), offset);
++    }
++
++    /// JC, JNC, JZ, JNZ, SJMP.
++    fn relative_jump(&mut self, op: u8) {
++        let offset = self.fetch();
++        let taken = match op {
++            0x40 => self.carry(),
++            0x50 => !self.carry(),
++            0x60 => self.acc() == 0,
++            0x70 => self.acc() != 0,
++            _ => true,
++        };
++        self.jump_if(taken, offset);
++    }
++
++    pub(super) fn column2<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        match op {
++            0x02 | 0x12 => {
++                let high = self.fetch();
++                let low = self.fetch();
++                if op == 0x12 {
++                    self.push_pc();
++                }
++                self.state.pc = u16::from_be_bytes([high, low]);
++            }
++            0x22 => self.pop_pc(),
++            0x32 => {
++                self.pop_pc();
++                self.end_interrupt();
++            }
++            0x42 | 0x52 | 0x62 => {
++                let addr = self.fetch();
++                let value = Self::combine(op, self.read_latch(addr), self.acc());
++                self.write_direct(io, addr, value);
++                return 1;
++            }
++            0xE2 => {
++                let value = io.xdata_read(self.paged(0));
++                self.set_acc(value);
++            }
++            0xF2 => io.xdata_write(self.paged(0), self.acc()),
++            _ => return self.carry_bit(io, op),
++        }
++        2
++    }
++
++    /// 72, 82 (ORL / ANL C,bit), 92, A2, B2, C2, D2.
++    fn carry_bit<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        let bit = self.fetch();
++        match op {
++            0x72 | 0x82 => {
++                let other = self.read_bit(io, bit);
++                let carry = self.carry();
++                self.set_carry(if op == 0x72 {
++                    carry | other
++                } else {
++                    carry & other
++                });
++                2
++            }
++            0x92 => {
++                self.write_bit(io, bit, self.carry());
++                2
++            }
++            0xA2 => {
++                let value = self.read_bit(io, bit);
++                self.set_carry(value);
++                1
++            }
++            0xB2 => {
++                let (addr, mask) = Self::bit_place(bit);
++                let on = self.read_latch(addr) & mask == 0;
++                self.write_bit(io, bit, on);
++                1
++            }
++            _ => {
++                self.write_bit(io, bit, op == 0xD2);
++                1
++            }
++        }
++    }
++
++    pub(super) fn column3<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        let acc = self.acc();
++        match op {
++            0x03 => self.set_acc(acc.rotate_right(1)),
++            0x13 => {
++                let carry = u8::from(self.carry());
++                self.set_carry(acc & 1 != 0);
++                self.set_acc((acc >> 1) | (carry << 7));
++            }
++            0x23 => self.set_acc(acc.rotate_left(1)),
++            0x33 => {
++                let carry = u8::from(self.carry());
++                self.set_carry(acc & 0x80 != 0);
++                self.set_acc((acc << 1) | carry);
++            }
++            0x43 | 0x53 | 0x63 => {
++                let addr = self.fetch();
++                let other = self.fetch();
++                let value = Self::combine(op, self.read_latch(addr), other);
++                self.write_direct(io, addr, value);
++                return 2;
++            }
++            0xB3 => self.set_carry(!self.carry()),
++            0xC3 => self.set_carry(false),
++            0xD3 => self.set_carry(true),
++            _ => return self.column3_wide(io, op),
++        }
++        1
++    }
++
++    /// 73, 83, 93, A3, E3, F3 : deux cycles.
++    fn column3_wide<I: Mcs51Io>(&mut self, io: &mut I, op: u8) -> u32 {
++        let acc = u16::from(self.acc());
++        match op {
++            0x73 => self.state.pc = self.dptr().wrapping_add(acc),
++            0x83 => {
++                let value = self.code(self.state.pc.wrapping_add(acc));
++                self.set_acc(value);
++            }
++            0x93 => {
++                let value = self.code(self.dptr().wrapping_add(acc));
++                self.set_acc(value);
++            }
++            0xA3 => self.set_dptr(self.dptr().wrapping_add(1)),
++            0xE3 => {
++                let value = io.xdata_read(self.paged(1));
++                self.set_acc(value);
++            }
++            _ => io.xdata_write(self.paged(1), self.acc()),
++        }
++        2
++    }
++}
+diff --git a/crates/bd-mcs51/src/mcs51/irq.rs b/crates/bd-mcs51/src/mcs51/irq.rs
+new file mode 100644
+index 0000000..6039fd8
+--- /dev/null
++++ b/crates/bd-mcs51/src/mcs51/irq.rs
+@@ -0,0 +1,142 @@
++//! Interruptions et temporisateurs du MCS-51.
++
++use super::{Mcs51, IE, IP, TCON, TH0, TH1, TL0, TL1, TMOD};
++
++/// (drapeau dans TCON, vecteur), dans l'ordre de priorité ; le bit de IE et IP est le rang.
++const SOURCES: [(u8, u16); 4] = [(0x02, 0x03), (0x20, 0x0B), (0x08, 0x13), (0x80, 0x1B)];
++
++impl Mcs51 {
++    /// Ligne INT0 : `true` = active (broche à 0).
++    pub fn set_int0(&mut self, active: bool) {
++        self.set_int_line(0, active);
++    }
++
++    /// Ligne INT1 : `true` = active (broche à 0).
++    pub fn set_int1(&mut self, active: bool) {
++        self.set_int_line(1, active);
++    }
++
++    fn set_int_line(&mut self, line: usize, active: bool) {
++        let (kind, flag) = if line == 0 {
++            (0x01, 0x02)
++        } else {
++            (0x04, 0x08)
++        };
++        let was = std::mem::replace(&mut self.state.int_lines[line], active);
++        let tcon = self.sfr(TCON);
++        if tcon & kind != 0 {
++            // sur front : le passage à l'état actif pose le drapeau
++            if active && !was {
++                self.set_sfr(TCON, tcon | flag);
++            }
++        } else {
++            // sur niveau : le drapeau suit la ligne
++            self.set_sfr(TCON, if active { tcon | flag } else { tcon & !flag });
++        }
++    }
++
++    /// Source en attente la plus prioritaire parmi celles du niveau `level`.
++    fn pending(&self, level: u8) -> Option<usize> {
++        let (ie, ip, tcon) = (self.sfr(IE), self.sfr(IP), self.sfr(TCON));
++        (0..SOURCES.len()).find(|&rank| {
++            ip >> rank & 1 == level && ie >> rank & 1 != 0 && tcon & SOURCES[rank].0 != 0
++        })
++    }
++
++    /// Prend l'interruption en attente la plus prioritaire, s'il y en a une.
++    pub(super) fn take_interrupt(&mut self) -> Option<u32> {
++        if self.sfr(IE) & 0x80 == 0 || self.state.in_service[1] {
++            return None;
++        }
++        let (rank, level) = match self.pending(1) {
++            Some(rank) => (rank, 1),
++            None if !self.state.in_service[0] => (self.pending(0)?, 0),
++            None => return None,
++        };
++        let (flag, vector) = SOURCES[rank];
++        // les drapeaux des temporisateurs et des fronts retombent à la prise
++        let edge = match rank {
++            0 => self.sfr(TCON) & 0x01 != 0,
++            2 => self.sfr(TCON) & 0x04 != 0,
++            _ => true,
++        };
++        if edge {
++            self.set_sfr(TCON, self.sfr(TCON) & !flag);
++        }
++        self.state.in_service[level] = true;
++        self.push_pc();
++        self.state.pc = vector;
++        Some(2)
++    }
++
++    /// Fin d'interruption (RETI) : le niveau le plus haut en cours se termine.
++    pub(super) fn end_interrupt(&mut self) {
++        let level = usize::from(self.state.in_service[1]);
++        self.state.in_service[level] = false;
++        self.state.delay_irq = true;
++    }
++
++    pub(super) fn run_timers(&mut self, cycles: u32) {
++        for _ in 0..cycles {
++            self.timer0_cycle();
++            self.timer1_cycle();
++        }
++    }
++
++    fn timer0_cycle(&mut self) {
++        let (tmod, tcon) = (self.sfr(TMOD), self.sfr(TCON));
++        let mode = tmod & 3;
++        // TR0 ; avec GATE, seulement tant que INT0 est au repos
++        if tcon & 0x10 != 0 && self.gate_open(tmod, 0) {
++            if mode == 3 {
++                self.tick_byte(TL0, 0x20);
++            } else {
++                self.tick_timer(mode, TL0, TH0, 0x20);
++            }
++        }
++        if mode == 3 && tcon & 0x40 != 0 {
++            self.tick_byte(TH0, 0x80);
++        }
++    }
++
++    fn timer1_cycle(&mut self) {
++        let (tmod, tcon) = (self.sfr(TMOD), self.sfr(TCON));
++        let mode = (tmod >> 4) & 3;
++        if mode != 3 && tcon & 0x40 != 0 && self.gate_open(tmod >> 4, 1) {
++            // en mode partagé, TH0 occupe déjà le drapeau du temporisateur 1
++            let flag = if tmod & 3 == 3 { 0 } else { 0x80 };
++            self.tick_timer(mode, TL1, TH1, flag);
++        }
++    }
++
++    fn gate_open(&self, mode_bits: u8, line: usize) -> bool {
++        // bit 2 : comptage sur broche (aucune impulsion n'est câblée)
++        mode_bits & 0x04 == 0 && (mode_bits & 0x08 == 0 || !self.state.int_lines[line])
++    }
++
++    fn tick_byte(&mut self, reg: u8, flag: u8) {
++        let value = self.sfr(reg).wrapping_add(1);
++        self.set_sfr(reg, value);
++        if value == 0 {
++            self.set_sfr(TCON, self.sfr(TCON) | flag);
++        }
++    }
++
++    fn tick_timer(&mut self, mode: u8, low: u8, high: u8, flag: u8) {
++        if mode == 2 {
++            // 8 bits rechargés depuis l'octet haut
++            self.tick_byte(low, flag);
++            if self.sfr(low) == 0 {
++                self.set_sfr(low, self.sfr(high));
++            }
++            return;
++        }
++        // 0 : 13 bits (5 dans l'octet bas) ; 1 : 16 bits
++        let mask: u16 = if mode == 0 { 0x1F } else { 0xFF };
++        let value = (u16::from(self.sfr(low)) & mask) + 1;
++        self.set_sfr(low, (value & mask) as u8);
++        if value > mask {
++            self.tick_byte(high, flag);
++        }
++    }
++}
+diff --git a/crates/bd-mcs51/src/mcs51/mod.rs b/crates/bd-mcs51/src/mcs51/mod.rs
+new file mode 100644
+index 0000000..6550be4
+--- /dev/null
++++ b/crates/bd-mcs51/src/mcs51/mod.rs
+@@ -0,0 +1,297 @@
++//! Copied from PuceArcade_System16 (crates/s16-bus/src/mcs51), logic unchanged.
++//! Cœur Intel MCS-51, variante 8751 (4 Ko de programme, 128 octets de RAM), exécuté instruction
++//! par instruction ; les durées sont en cycles machine (12 périodes du quartz).
++//! Écrit d'après le jeu d'instructions Intel. Non émulés : port série, comptage sur broches.
++
++mod exec;
++mod flow;
++mod irq;
++#[cfg(test)]
++mod tests;
++
++use serde::{Deserialize, Serialize};
++
++pub const SP: u8 = 0x81;
++pub const DPL: u8 = 0x82;
++pub const DPH: u8 = 0x83;
++pub const TCON: u8 = 0x88;
++pub const TMOD: u8 = 0x89;
++pub const TL0: u8 = 0x8A;
++pub const TL1: u8 = 0x8B;
++pub const TH0: u8 = 0x8C;
++pub const TH1: u8 = 0x8D;
++pub const P0: u8 = 0x80;
++pub const P1: u8 = 0x90;
++pub const P2: u8 = 0xA0;
++pub const IE: u8 = 0xA8;
++pub const P3: u8 = 0xB0;
++pub const IP: u8 = 0xB8;
++pub const PSW: u8 = 0xD0;
++pub const ACC: u8 = 0xE0;
++pub const B: u8 = 0xF0;
++
++/// Ce que la carte câble autour de la puce.
++pub trait Mcs51Io {
++    /// État des broches d'un port (1 si rien ne les tire à 0).
++    fn port_in(&mut self, port: usize) -> u8;
++    fn port_out(&mut self, port: usize, value: u8);
++    fn xdata_read(&mut self, addr: u16) -> u8;
++    fn xdata_write(&mut self, addr: u16, value: u8);
++}
++
++/// État sauvegardable de la puce.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct Mcs51State {
++    pub pc: u16,
++    /// 128 octets.
++    pub iram: Vec<u8>,
++    /// Registres spéciaux, adresses 0x80 à 0xFF.
++    pub sfr: Vec<u8>,
++    /// Niveau d'interruption en cours : bas, haut.
++    in_service: [bool; 2],
++    /// Lignes INT0 et INT1 actives (broche à 0).
++    int_lines: [bool; 2],
++    /// Après RETI ou une écriture de IE / IP : une instruction passe avant toute interruption.
++    delay_irq: bool,
++}
++
++#[derive(Clone, Debug)]
++pub struct Mcs51 {
++    rom: Vec<u8>,
++    pub state: Mcs51State,
++}
++
++impl Mcs51State {
++    fn reset_value() -> Self {
++        let mut sfr = vec![0; 128];
++        for port in [P0, P1, P2, P3] {
++            sfr[usize::from(port - 0x80)] = 0xFF;
++        }
++        sfr[usize::from(SP - 0x80)] = 7;
++        Self {
++            pc: 0,
++            iram: vec![0; 128],
++            sfr,
++            in_service: [false; 2],
++            int_lines: [false; 2],
++            delay_irq: false,
++        }
++    }
++
++    /// Tailles attendues (contrôle d'un savestate).
++    pub fn is_coherent(&self) -> bool {
++        self.iram.len() == 128 && self.sfr.len() == 128
++    }
++}
++
++impl Mcs51 {
++    pub fn new(rom: Vec<u8>) -> Self {
++        Self {
++            rom,
++            state: Mcs51State::reset_value(),
++        }
++    }
++
++    pub fn reset(&mut self) {
++        self.state = Mcs51State::reset_value();
++    }
++
++    /// Exécute une instruction (ou la prise d'une interruption) ; rend sa durée en cycles.
++    pub fn step<I: Mcs51Io>(&mut self, io: &mut I) -> u32 {
++        let delayed = std::mem::take(&mut self.state.delay_irq);
++        if !delayed {
++            if let Some(cycles) = self.take_interrupt() {
++                self.run_timers(cycles);
++                return cycles;
++            }
++        }
++        let cycles = self.execute(io);
++        self.run_timers(cycles);
++        cycles
++    }
++
++    pub fn sfr(&self, addr: u8) -> u8 {
++        self.state.sfr[usize::from(addr & 0x7F)]
++    }
++
++    fn set_sfr(&mut self, addr: u8, value: u8) {
++        self.state.sfr[usize::from(addr & 0x7F)] = value;
++    }
++
++    pub fn acc(&self) -> u8 {
++        self.sfr(ACC)
++    }
++
++    /// PSW avec la parité de l'accumulateur (bit 0).
++    pub fn psw(&self) -> u8 {
++        (self.sfr(PSW) & 0xFE) | (self.acc().count_ones() & 1) as u8
++    }
++
++    fn code(&self, addr: u16) -> u8 {
++        self.rom.get(usize::from(addr)).copied().unwrap_or(0xFF)
++    }
++
++    fn fetch(&mut self) -> u8 {
++        let byte = self.code(self.state.pc);
++        self.state.pc = self.state.pc.wrapping_add(1);
++        byte
++    }
++
++    /// Adresse en RAM interne du registre Rn de la banque courante.
++    fn reg_addr(&self, n: u8) -> u8 {
++        (self.sfr(PSW) & 0x18) | (n & 7)
++    }
++
++    /// Adresse d'un MOVX @Ri : le registre en bas, le registre du port 2 en haut.
++    fn paged(&self, n: u8) -> u16 {
++        u16::from_be_bytes([self.sfr(P2), self.reg(n)])
++    }
++
++    pub fn reg(&self, n: u8) -> u8 {
++        self.state.iram[usize::from(self.reg_addr(n))]
++    }
++
++    fn set_reg(&mut self, n: u8, value: u8) {
++        let addr = usize::from(self.reg_addr(n));
++        self.state.iram[addr] = value;
++    }
++
++    /// Accès indirect : seuls 128 octets existent sur le 8751.
++    fn indirect(&self, addr: u8) -> u8 {
++        let cell = self.state.iram.get(usize::from(addr));
++        cell.copied().unwrap_or(0xFF)
++    }
++
++    fn set_indirect(&mut self, addr: u8, value: u8) {
++        if let Some(cell) = self.state.iram.get_mut(usize::from(addr)) {
++            *cell = value;
++        }
++    }
++
++    fn port_index(addr: u8) -> Option<usize> {
++        match addr {
++            P0 => Some(0),
++            P1 => Some(1),
++            P2 => Some(2),
++            P3 => Some(3),
++            _ => None,
++        }
++    }
++
++    /// Broches que la puce reçoit elle-même : INT0 (P3.2) et INT1 (P3.3), actives à 0.
++    fn input_pins(&self, port: usize) -> u8 {
++        let [int0, int1] = self.state.int_lines;
++        if port == 3 {
++            !(u8::from(int0) << 2 | u8::from(int1) << 3)
++        } else {
++            0xFF
++        }
++    }
++
++    /// Lecture directe ; un port donne l'état de ses broches.
++    fn read_direct<I: Mcs51Io>(&mut self, io: &mut I, addr: u8) -> u8 {
++        match Self::port_index(addr) {
++            Some(port) => self.sfr(addr) & io.port_in(port) & self.input_pins(port),
++            None => self.read_latch(addr),
++        }
++    }
++
++    /// Lecture d'une instruction « lire, modifier, écrire » : un port donne son registre.
++    fn read_latch(&self, addr: u8) -> u8 {
++        if addr < 0x80 {
++            self.state.iram[usize::from(addr)]
++        } else if addr == PSW {
++            self.psw()
++        } else {
++            self.sfr(addr)
++        }
++    }
++
++    fn write_direct<I: Mcs51Io>(&mut self, io: &mut I, addr: u8, value: u8) {
++        if addr < 0x80 {
++            self.state.iram[usize::from(addr)] = value;
++            return;
++        }
++        self.set_sfr(addr, value);
++        if let Some(port) = Self::port_index(addr) {
++            io.port_out(port, value);
++        }
++        if addr == IE || addr == IP {
++            self.state.delay_irq = true;
++        }
++    }
++
++    /// Octet qui contient le bit d'adresse `bit`, et son masque.
++    fn bit_place(bit: u8) -> (u8, u8) {
++        let addr = if bit < 0x80 {
++            0x20 + bit / 8
++        } else {
++            bit & 0xF8
++        };
++        (addr, 1 << (bit & 7))
++    }
++
++    fn read_bit<I: Mcs51Io>(&mut self, io: &mut I, bit: u8) -> bool {
++        let (addr, mask) = Self::bit_place(bit);
++        self.read_direct(io, addr) & mask != 0
++    }
++
++    fn write_bit<I: Mcs51Io>(&mut self, io: &mut I, bit: u8, on: bool) {
++        let (addr, mask) = Self::bit_place(bit);
++        let old = self.read_latch(addr);
++        let new = if on { old | mask } else { old & !mask };
++        self.write_direct(io, addr, new);
++    }
++
++    fn carry(&self) -> bool {
++        self.sfr(PSW) & 0x80 != 0
++    }
++
++    fn set_flag(&mut self, mask: u8, on: bool) {
++        let old = self.sfr(PSW);
++        self.set_sfr(PSW, if on { old | mask } else { old & !mask });
++    }
++
++    fn set_carry(&mut self, on: bool) {
++        self.set_flag(0x80, on);
++    }
++
++    fn set_acc(&mut self, value: u8) {
++        self.set_sfr(ACC, value);
++    }
++
++    fn dptr(&self) -> u16 {
++        u16::from_be_bytes([self.sfr(DPH), self.sfr(DPL)])
++    }
++
++    fn set_dptr(&mut self, value: u16) {
++        let [high, low] = value.to_be_bytes();
++        self.set_sfr(DPH, high);
++        self.set_sfr(DPL, low);
++    }
++
++    fn push(&mut self, value: u8) {
++        let sp = self.sfr(SP).wrapping_add(1);
++        self.set_sfr(SP, sp);
++        self.set_indirect(sp, value);
++    }
++
++    fn pop(&mut self) -> u8 {
++        let sp = self.sfr(SP);
++        let value = self.indirect(sp);
++        self.set_sfr(SP, sp.wrapping_sub(1));
++        value
++    }
++
++    fn push_pc(&mut self) {
++        let [high, low] = self.state.pc.to_be_bytes();
++        self.push(low);
++        self.push(high);
++    }
++
++    fn pop_pc(&mut self) {
++        let high = self.pop();
++        let low = self.pop();
++        self.state.pc = u16::from_be_bytes([high, low]);
++    }
++}
+diff --git a/crates/bd-mcs51/src/mcs51/tests.rs b/crates/bd-mcs51/src/mcs51/tests.rs
+new file mode 100644
+index 0000000..f1b1bfb
+--- /dev/null
++++ b/crates/bd-mcs51/src/mcs51/tests.rs
+@@ -0,0 +1,278 @@
++//! Tests du cœur MCS-51 (jeu d'instructions Intel).
++
++use super::*;
++
++#[derive(Default)]
++struct Board {
++    xdata: Vec<(u8, u8)>,
++    ports_out: Vec<(usize, u8)>,
++    p1_in: u8,
++}
++
++impl Mcs51Io for Board {
++    fn port_in(&mut self, port: usize) -> u8 {
++        if port == 1 {
++            self.p1_in
++        } else {
++            0xFF
++        }
++    }
++    fn port_out(&mut self, port: usize, value: u8) {
++        self.ports_out.push((port, value));
++    }
++    fn xdata_read(&mut self, addr: u16) -> u8 {
++        (addr as u8) ^ 0x5A
++    }
++    fn xdata_write(&mut self, addr: u16, value: u8) {
++        self.xdata.push((addr as u8, value));
++    }
++}
++
++/// Exécute `program` jusqu'à sa dernière adresse ; rend la puce, la carte et les cycles.
++fn run(program: &[u8]) -> (Mcs51, Board, u32) {
++    let mut chip = Mcs51::new(program.to_vec());
++    let mut board = Board {
++        p1_in: 0xFF,
++        ..Board::default()
++    };
++    let mut cycles = 0;
++    for _ in 0..10_000 {
++        if usize::from(chip.state.pc) >= program.len() {
++            return (chip, board, cycles);
++        }
++        cycles += chip.step(&mut board);
++    }
++    panic!("le programme ne se termine pas");
++}
++
++fn flags(chip: &Mcs51) -> (bool, bool, bool) {
++    let psw = chip.psw();
++    (psw & 0x80 != 0, psw & 0x40 != 0, psw & 0x04 != 0)
++}
++
++#[test]
++fn reset_state() {
++    let chip = Mcs51::new(vec![0]);
++    assert_eq!((chip.state.pc, chip.sfr(SP), chip.sfr(P1)), (0, 7, 0xFF));
++}
++
++#[test]
++fn moves_cover_registers_indirect_and_direct() {
++    // MOV R0,#30 ; MOV @R0,#11 ; MOV A,30 ; MOV R7,A ; MOV 31,R7 ; MOV 32,31 ; MOV 33,@R0
++    let (c, ..) = run(&[
++        0x78, 0x30, 0x76, 0x11, 0xE5, 0x30, 0xFF, 0x8F, 0x31, 0x85, 0x31, 0x32, 0x86, 0x33,
++    ]);
++    assert_eq!(&c.state.iram[0x30..0x34], &[0x11; 4]);
++    assert_eq!(c.acc(), 0x11);
++}
++
++#[test]
++fn register_banks_follow_psw() {
++    // SETB RS0 (PSW.3) ; MOV R0,#42
++    let (c, ..) = run(&[0xD2, 0xD3, 0x78, 0x42]);
++    assert_eq!((c.state.iram[0x08], c.state.iram[0x00]), (0x42, 0));
++}
++
++#[test]
++fn add_and_subtract_set_the_three_flags() {
++    let (c, ..) = run(&[0x74, 0x7F, 0x24, 0x01]); // 7F + 01
++    assert_eq!((c.acc(), flags(&c)), (0x80, (false, true, true)));
++    let (c, ..) = run(&[0x74, 0xFF, 0x24, 0x01, 0x34, 0x00]); // FF + 01, puis ADDC 0
++    assert_eq!(c.acc(), 0x01);
++    let (c, ..) = run(&[0xC3, 0x74, 0x10, 0x94, 0x20]); // CLR C ; 10 - 20
++    assert_eq!((c.acc(), flags(&c)), (0xF0, (true, false, false)));
++}
++
++#[test]
++fn multiply_divide_decimal_adjust_and_rotates() {
++    let (c, ..) = run(&[0x74, 0x40, 0x75, 0xF0, 0x05, 0xA4]); // 40h * 5
++    assert_eq!((c.acc(), c.sfr(B), c.psw() & 0x04), (0x40, 0x01, 0x04));
++    let (c, ..) = run(&[0x74, 0xFB, 0x75, 0xF0, 0x12, 0x84]); // 251 / 18
++    assert_eq!((c.acc(), c.sfr(B)), (13, 17));
++    let (c, ..) = run(&[0x74, 0x56, 0x24, 0x67, 0xD4]); // 56 + 67 en BCD
++    assert_eq!((c.acc(), flags(&c).0), (0x23, true));
++    let (c, ..) = run(&[0x74, 0x81, 0xC3, 0x33, 0x23, 0xC4]); // RLC ; RL ; SWAP
++    assert_eq!(c.acc(), 0x40);
++}
++
++#[test]
++fn parity_follows_the_accumulator() {
++    let (c, ..) = run(&[0x74, 0x03]);
++    assert_eq!(c.psw() & 1, 0);
++    let (c, ..) = run(&[0x74, 0x07]);
++    assert_eq!(c.psw() & 1, 1);
++}
++
++#[test]
++fn bit_operations() {
++    // SETB 20h.1 ; MOV C,01 ; CPL C ; MOV 02,C ; ORL C,/02 ; MOV 03,C
++    let (c, ..) = run(&[
++        0xD2, 0x01, 0xA2, 0x01, 0xB3, 0x92, 0x02, 0xA0, 0x02, 0x92, 0x03,
++    ]);
++    assert_eq!(c.state.iram[0x20], 0b1010);
++}
++
++#[test]
++fn calls_returns_stack_and_loops() {
++    // MOV R2,#5 ; CLR A ; LCALL sous-programme ; DJNZ R2,-5 ; SJMP fin ; INC A ; RET
++    let program = [
++        0x7A, 0x05, 0xE4, 0x12, 0x00, 0x0A, 0xDA, 0xFB, 0x80, 0x02, 0x04, 0x22,
++    ];
++    let (c, ..) = run(&program);
++    assert_eq!((c.acc(), c.sfr(SP)), (5, 7));
++}
++
++#[test]
++fn compare_and_jump_sets_carry() {
++    // MOV A,#1 ; CJNE A,#2,+0
++    let (c, ..) = run(&[0x74, 0x01, 0xB4, 0x02, 0x00]);
++    assert!(flags(&c).0);
++}
++
++#[test]
++fn indexed_jump_and_code_reads() {
++    // MOV DPTR,#table ; MOV A,#1 ; MOVC A,@A+DPTR ; SJMP fin ; table : 10 20
++    let (c, ..) = run(&[0x90, 0x00, 0x08, 0x74, 0x01, 0x93, 0x80, 0x02, 0x10, 0x20]);
++    assert_eq!(c.acc(), 0x20);
++}
++
++#[test]
++fn external_data_and_ports_reach_the_board() {
++    // MOV R1,#04 ; MOVX A,@R1 ; MOVX @R1,A ; MOV DPTR,#1234 ; MOVX @DPTR,A ; MOV P1,#0F
++    let (c, board, cycles) = run(&[
++        0x79, 0x04, 0xE3, 0xF3, 0x90, 0x12, 0x34, 0xF0, 0x75, 0x90, 0x0F,
++    ]);
++    assert_eq!(c.acc(), 0x04 ^ 0x5A);
++    assert_eq!(board.xdata, vec![(0x04, 0x5E), (0x34, 0x5E)]);
++    assert_eq!(board.ports_out, vec![(1, 0x0F)]);
++    assert_eq!(cycles, 1 + 2 + 2 + 2 + 2 + 2);
++}
++
++#[test]
++fn port_reads_see_the_pins_but_read_modify_write_sees_the_latch() {
++    let mut chip = Mcs51::new(vec![0xE5, 0x90, 0x43, 0x90, 0x00]); // MOV A,P1 ; ORL P1,#0
++    let mut board = Board {
++        p1_in: 0x3C,
++        ..Board::default()
++    };
++    chip.step(&mut board);
++    chip.step(&mut board);
++    assert_eq!((chip.acc(), chip.sfr(P1)), (0x3C, 0xFF));
++}
++
++#[test]
++fn external_interrupt_on_edge_then_return() {
++    // 0 : SJMP 8 ; 3 : INC R7 ; RETI ; 8 : SETB IT0 ; MOV IE,#81 ; boucle
++    let mut chip = Mcs51::new(vec![
++        0x80, 0x06, 0x00, 0x0F, 0x32, 0x00, 0x00, 0x00, 0xD2, 0x88, 0x75, 0xA8, 0x81, 0x80, 0xFE,
++    ]);
++    let mut board = Board::default();
++    for _ in 0..8 {
++        chip.step(&mut board);
++    }
++    assert_eq!(chip.state.iram[7], 0);
++    chip.set_int0(true);
++    for _ in 0..20 {
++        chip.step(&mut board);
++    }
++    assert_eq!(
++        chip.state.iram[7], 1,
++        "une fois tant que la ligne reste active"
++    );
++    chip.set_int0(false);
++    chip.set_int0(true);
++    for _ in 0..20 {
++        chip.step(&mut board);
++    }
++    assert_eq!((chip.state.iram[7], chip.sfr(SP)), (2, 7));
++}
++
++#[test]
++fn timer0_overflow_interrupts() {
++    // 0 : SJMP 0x10 ; 0B : INC R6 ; RETI ; 10 : TMOD=2 ; TH0=TL0=F0 ; IE=82 ; SETB TR0 ; boucle
++    let mut program = vec![0x80, 0x0E];
++    program.resize(0x0B, 0);
++    program.extend([0x0E, 0x32, 0, 0, 0]);
++    program.extend([0x75, 0x89, 0x02, 0x75, 0x8C, 0xF0, 0x75, 0x8A, 0xF0]);
++    program.extend([0x75, 0xA8, 0x82, 0xD2, 0x8C, 0x80, 0xFE]);
++    let mut chip = Mcs51::new(program);
++    let mut board = Board::default();
++    let mut cycles = 0;
++    while cycles < 170 {
++        cycles += chip.step(&mut board);
++    }
++    // débordement toutes les 16 cycles environ
++    let count = chip.state.iram[6];
++    assert!((8..=11).contains(&count), "{count}");
++}
++
++/// Durées en cycles machine de la table Intel.
++#[test]
++fn every_opcode_has_its_documented_duration() {
++    let two = [
++        0x02, 0x12, 0x22, 0x32, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0,
++        0xC0, 0xD0, 0xE0, 0xF0, 0xE2, 0xE3, 0xF2, 0xF3, 0x43, 0x53, 0x63, 0x72, 0x82, 0x92, 0x73,
++        0x83, 0x93, 0xA3, 0x75, 0xA6, 0xA7, 0xD5,
++    ];
++    for op in 0..=255u8 {
++        let long = two.contains(&op)
++            || op & 0x0F == 1
++            || (0x85..=0x8F).contains(&op)
++            || (0xA8..=0xAF).contains(&op)
++            || (0xB4..=0xBF).contains(&op)
++            || (0xD8..=0xDF).contains(&op);
++        let expected = match op {
++            0x84 | 0xA4 => 4,
++            _ => 1 + u32::from(long),
++        };
++        let mut chip = Mcs51::new(vec![op, 0x30, 0x30]);
++        let cycles = chip.step(&mut Board::default());
++        assert_eq!(cycles, expected, "opcode {op:02X}");
++    }
++}
++
++#[test]
++fn movx_through_a_register_puts_p2_on_the_high_address_byte() {
++    #[derive(Default)]
++    struct Wide(Vec<u16>);
++    impl Mcs51Io for Wide {
++        fn port_in(&mut self, _port: usize) -> u8 {
++            0xFF
++        }
++        fn port_out(&mut self, _port: usize, _value: u8) {}
++        fn xdata_read(&mut self, addr: u16) -> u8 {
++            self.0.push(addr);
++            0
++        }
++        fn xdata_write(&mut self, addr: u16, _value: u8) {
++            self.0.push(addr);
++        }
++    }
++    // MOV P2,#42 ; MOV R0,#10 ; MOV R1,#20 ; MOVX A,@R0 ; MOVX A,@R1 ; MOVX @R0,A ; MOVX @R1,A
++    let program = [
++        0x75, 0xA0, 0x42, 0x78, 0x10, 0x79, 0x20, 0xE2, 0xE3, 0xF2, 0xF3,
++    ];
++    let mut chip = Mcs51::new(program.to_vec());
++    let mut board = Wide::default();
++    while usize::from(chip.state.pc) < program.len() {
++        chip.step(&mut board);
++    }
++    assert_eq!(board.0, [0x4210, 0x4220, 0x4210, 0x4220]);
++}
++
++#[test]
++fn port_3_shows_the_interrupt_pins() {
++    // MOV A,P3
++    let mut board = Board::default();
++    let mut read = |int0: bool, int1: bool| {
++        let mut chip = Mcs51::new(vec![0xE5, 0xB0]);
++        chip.set_int0(int0);
++        chip.set_int1(int1);
++        chip.step(&mut board);
++        chip.acc()
++    };
++    // une ligne demandée tire sa broche à 0 : INT0 = P3.2, INT1 = P3.3
++    assert_eq!(read(false, false), 0xFF);
++    assert_eq!(read(true, false), 0xFB);
++    assert_eq!(read(false, true), 0xF7);
++}

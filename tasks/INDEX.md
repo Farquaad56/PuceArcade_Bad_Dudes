@@ -19,28 +19,28 @@
 | [T200](T200.md) | r65c02: core skeleton (testutil, reset, step, stack helpers) | 90 | 24k |
 | [T200b](T200b.md) | r65c02: addressing modes (ea) | 80 | 25k |
 | [T200c](T200c.md) | r65c02: loads and stores (LDA/LDX/LDY, STA/STX/STY/STZ) and vectors | 80 | 27k |
-| [T201](T201.md) | r65c02: ALU code (ADC/SBC binary and decimal, AND/ORA/EOR, CMP/CPX/CPY, BIT) | 0 | 19k |
-| [T201b](T201b.md) | r65c02: ALU tests (unit values and v_t201 vectors) | 0 | 16k |
-| [T202](T202.md) | r65c02: read-modify-write (shifts, INC/DEC, TSB/TRB, RMB/SMB) with tests | 0 | 19k |
-| [T203](T203.md) | r65c02: transfers, stack, flags, NOP with tests | 0 | 19k |
-| [T204](T204.md) | r65c02: branches, BBR/BBS, JMP, JSR/RTS with tests | 0 | 22k |
-| [T205](T205.md) | r65c02: interrupts, BRK, RTI, WAI, STP with tests | 0 | 20k |
-| [T206](T206.md) | r65c02: sweep of the 254 opcodes, metric and check programs | 0 | 15k |
+| [T201](T201.md) | r65c02: ALU code (ADC/SBC binary and decimal, AND/ORA/EOR, CMP/CPX/CPY, BIT) | 0 | 12k |
+| [T201b](T201b.md) | r65c02: ALU tests (unit values and v_t201 vectors) | 0 | 12k |
+| [T202](T202.md) | r65c02: read-modify-write (shifts, INC/DEC, TSB/TRB, RMB/SMB) with tests | 0 | 12k |
+| [T203](T203.md) | r65c02: transfers, stack, flags, NOP with tests | 0 | 12k |
+| [T204](T204.md) | r65c02: branches, BBR/BBS, JMP, JSR/RTS with tests | 0 | 12k |
+| [T205](T205.md) | r65c02: interrupts, BRK, RTI, WAI, STP with tests | 0 | 12k |
+| [T206](T206.md) | r65c02: sweep of the 254 opcodes, metric and check programs | 0 | 12k |
 
 ## P3 MCU i8751
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T300](T300.md) | bd-mcs51: copy of the System 16 MCS-51 core | 0 | 15k |
-| [T301](T301.md) | bd-mcs51: dec0 protocol test (synthetic 8051 program) and save state | 0 | 17k |
+| [T300](T300.md) | bd-mcs51: copy of the System 16 MCS-51 core | 0 | 12k |
+| [T301](T301.md) | bd-mcs51: dec0 protocol test (synthetic 8051 program) and save state | 0 | 12k |
 
 ## P4 Sound chips
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T400](T400.md) | bd-oki: copy of cps-oki and MAME vectors | 0 | 15k |
-| [T401](T401.md) | bd-ym2203: copy of the NeoGeo FM and SSG engine | 0 | 15k |
-| [T402](T402.md) | bd-ym2203: OPN registers (opn_registers_base<false>) and OPN tests | 0 | 32k |
-| [T403](T403.md) | bd-ym2203: YM2203 SSG resampler and Ym2203 chip | 0 | 28k |
-| [T403b](T403b.md) | bd-ym2203: ClockedYm2203 and ymfm vectors | 0 | 23k |
+| [T400](T400.md) | bd-oki: copy of cps-oki and MAME vectors | 0 | 12k |
+| [T401](T401.md) | bd-ym2203: copy of the NeoGeo FM and SSG engine | 0 | 12k |
+| [T402](T402.md) | bd-ym2203: OPN registers (opn_registers_base<false>) and OPN tests | 0 | 12k |
+| [T403](T403.md) | bd-ym2203: YM2203 SSG resampler and Ym2203 chip | 0 | 12k |
+| [T403b](T403b.md) | bd-ym2203: ClockedYm2203 and ymfm vectors | 0 | 12k |
 | [T404](T404.md) | bd-ym3812: engine copy and OPL2 registers (opl_registers_base<2>) | 230 | 43k |
 | [T405](T405.md) | bd-ym3812: 2-operator engine (OPL) | 200 | 42k |
 | [T406](T406.md) | bd-ym3812: rhythm mode and noise | 170 | 35k |

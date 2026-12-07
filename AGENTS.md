@@ -6,13 +6,17 @@ Note: `docs/` (specs, architecture) and the comments of copied code are written 
 formulas and section names (`§...`) are what matter; card references to `§Name` use the French heading as written in the doc.
 
 ## APPLY cards (header `**Mode**: APPLY`): the default from now on
-Claude already wrote AND tested the code. Your job is mechanical:
-1. Do the steps in order. A "write" step: replace the whole file with the given text, character for character.
-   An "edit" step: find the given text (exactly once) and replace it. Never reformat, rename, "fix" or add anything.
-2. Run the check commands and compare with the expected results written in the card.
-3. Add the given line to docs/STATE.md, `git add` the listed files, commit with the given message.
-4. Call `kanban_complete` yourself with the given summary.
-If anything differs (text not found, build error, failed test, gate failure): do NOT try to fix it. Run `git status`,
+Claude already wrote AND tested the code. Your job is mechanical.
+**Patch cards** (header `**Mode**: APPLY (patch)`): the code is in `tasks/patches/<card>.patch`. You do NOT open, read
+or write any source file. Use only the `terminal` tool (PowerShell, repository root) and the Hermes kanban tools:
+1. `git status --short` must print nothing.
+2. `git apply --whitespace=nowarn tasks/patches/<card>.patch` (no output expected).
+3. Run the check commands of the card and compare with the expected results; then `powershell scripts/gate.ps1` -> `GATE OK`.
+4. Run the commit commands of the card exactly (they add the docs/STATE.md line, `git add`, `git commit`).
+5. Call `kanban_complete` yourself with the given summary.
+Older text cards ("write"/"edit" steps): before `write_file` on an existing file, `read_file` it completely first (the tool
+refuses otherwise); copy the given text character for character; never reformat, rename, "fix" or add anything.
+If anything differs (patch does not apply, build error, failed test, gate failure): do NOT try to fix it. Run `git status`,
 then call `kanban_block` with the step number and the last 40 lines of output. Claude fixes the card.
 Never write report files (`*_REPORT.md`, `*_STATUS.txt`...) and never create files the card does not list.
 

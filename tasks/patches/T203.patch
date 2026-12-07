@@ -1,0 +1,155 @@
+diff --git a/crates/bd-r65c02/src/exec.rs b/crates/bd-r65c02/src/exec.rs
+index 565fb30..66ddc09 100644
+--- a/crates/bd-r65c02/src/exec.rs
++++ b/crates/bd-r65c02/src/exec.rs
+@@ -45,13 +45,11 @@ impl R65c02 {
+         (hi << 8) | lo
+     }
+ 
+-    #[allow(dead_code)] // utilisé à partir de T203
+     pub(crate) fn push8<B: Bus>(&mut self, bus: &mut B, v: u8) {
+         bus.write(0x0100 | u16::from(self.s), v);
+         self.s = self.s.wrapping_sub(1);
+     }
+ 
+-    #[allow(dead_code)] // utilisé à partir de T203
+     pub(crate) fn pull8<B: Bus>(&mut self, bus: &mut B) -> u8 {
+         self.s = self.s.wrapping_add(1);
+         bus.read(0x0100 | u16::from(self.s))
+@@ -66,7 +64,8 @@ impl R65c02 {
+         let base = u32::from(BASE_CYCLES[usize::from(op)]);
+         let extra = crate::ops_load::try_op(self, bus, op)
+             .or_else(|| crate::ops_alu::try_op(self, bus, op))
+-            .or_else(|| crate::ops_rmw::try_op(self, bus, op));
++            .or_else(|| crate::ops_rmw::try_op(self, bus, op))
++            .or_else(|| crate::ops_misc::try_op(self, bus, op));
+         base + extra.unwrap_or(0)
+     }
+ }
+diff --git a/crates/bd-r65c02/src/lib.rs b/crates/bd-r65c02/src/lib.rs
+index dd976fe..a6c6d6a 100644
+--- a/crates/bd-r65c02/src/lib.rs
++++ b/crates/bd-r65c02/src/lib.rs
+@@ -12,6 +12,7 @@ pub(crate) mod alu;
+ pub mod exec;
+ pub(crate) mod ops_alu;
+ pub(crate) mod ops_load;
++pub(crate) mod ops_misc;
+ pub(crate) mod ops_rmw;
+ #[cfg(test)]
+ mod testutil;
+diff --git a/crates/bd-r65c02/src/ops_misc.rs b/crates/bd-r65c02/src/ops_misc.rs
+new file mode 100644
+index 0000000..46577f5
+--- /dev/null
++++ b/crates/bd-r65c02/src/ops_misc.rs
+@@ -0,0 +1,57 @@
++//! Transferts, pile, drapeaux, NOP.
++use crate::addressing::ea;
++use crate::alu::set_nz;
++use crate::bus::Bus;
++use crate::regs::{R65c02, P_B, P_C, P_D, P_I, P_U, P_V};
++use crate::tables::{Mode, OPS};
++
++/// Registre chargé par un transfert ou un dépilement : N et Z.
++fn load(c: &mut R65c02, name: &str, v: u8) {
++    match name {
++        "tax" | "tsx" | "inx" | "dex" | "plx" => c.x = v,
++        "tay" | "iny" | "dey" | "ply" => c.y = v,
++        _ => c.a = v,
++    }
++    set_nz(c, v);
++}
++
++pub(crate) fn try_op<B: Bus>(c: &mut R65c02, bus: &mut B, op: u8) -> Option<u32> {
++    let (name, mode) = OPS[usize::from(op)];
++    match name {
++        "tax" | "tay" => load(c, name, c.a),
++        "txa" => load(c, name, c.x),
++        "tya" => load(c, name, c.y),
++        "tsx" => load(c, name, c.s),
++        "txs" => c.s = c.x,
++        "inx" => load(c, name, c.x.wrapping_add(1)),
++        "dex" => load(c, name, c.x.wrapping_sub(1)),
++        "iny" => load(c, name, c.y.wrapping_add(1)),
++        "dey" => load(c, name, c.y.wrapping_sub(1)),
++        "pha" => c.push8(bus, c.a),
++        "phx" => c.push8(bus, c.x),
++        "phy" => c.push8(bus, c.y),
++        "php" => c.push8(bus, c.p | P_B | P_U),
++        "pla" | "plx" | "ply" => {
++            let v = c.pull8(bus);
++            load(c, name, v);
++        }
++        "plp" => c.p = (c.pull8(bus) & !P_B) | P_U,
++        "clc" => c.p &= !P_C,
++        "sec" => c.p |= P_C,
++        "cli" => c.p &= !P_I,
++        "sei" => c.p |= P_I,
++        "clv" => c.p &= !P_V,
++        "cld" => c.p &= !P_D,
++        "sed" => c.p |= P_D,
++        "nop" => {
++            if mode != Mode::Imp {
++                let (a, _) = ea(c, bus, mode);
++                if mode != Mode::Imm {
++                    bus.read(a);
++                }
++            }
++        }
++        _ => return None,
++    }
++    Some(0)
++}
+diff --git a/crates/bd-r65c02/tests/t203.rs b/crates/bd-r65c02/tests/t203.rs
+new file mode 100644
+index 0000000..802e56d
+--- /dev/null
++++ b/crates/bd-r65c02/tests/t203.rs
+@@ -0,0 +1,28 @@
++mod unit;
++use unit::*;
++
++#[test]
++fn stack_and_flags() {
++    let (c, m, n) = run(&[0x08], |c, _| (c.p, c.s) = (0xA9, 0xF9));
++    assert_eq!((m.0[0x1F9], c.s, n), (0xB9, 0xF8, 3));
++    let (c, _, n) = run(&[0x28], |c, m| (c.s, m.0[0x12D]) = (0x2C, 0x5E));
++    assert_eq!((c.p, c.s, n), (0x6E, 0x2D, 4));
++}
++
++#[test]
++fn transfers() {
++    let (c, _, _) = run(&[0x9A], |c, _| (c.x, c.p) = (0, Z));
++    assert_eq!((c.s, c.p), (0, Z));
++    let (c, _, _) = run(&[0xBA], |c, _| c.s = 0x80);
++    assert_eq!((c.x, c.p & N), (0x80, N));
++}
++
++#[test]
++fn nops() {
++    let (c, _, n) = run(&[0x03], |_, _| {});
++    assert_eq!((c.pc, n), (0x0201, 1));
++    let (c, _, _) = run(&[0x02, 0x55], |_, _| {});
++    assert_eq!(c.pc, 0x0202);
++    let (c, _, _) = run(&[0x5C, 0x34, 0x12], |_, _| {});
++    assert_eq!(c.pc, 0x0203);
++}
+diff --git a/crates/bd-r65c02/tests/v_t203.rs b/crates/bd-r65c02/tests/v_t203.rs
+new file mode 100644
+index 0000000..93e2cca
+--- /dev/null
++++ b/crates/bd-r65c02/tests/v_t203.rs
+@@ -0,0 +1,12 @@
++mod common;
++
++#[test]
++fn vectors() {
++    common::run_opcodes(&[
++        "aa", "a8", "8a", "98", "ba", "9a", "e8", "c8", "ca", "88", "48", "68", "08", "28", "da",
++        "fa", "5a", "7a", "18", "38", "58", "78", "b8", "d8", "f8", "ea", "03", "13", "23", "33",
++        "43", "53", "63", "73", "83", "93", "a3", "b3", "c3", "d3", "e3", "f3", "0b", "1b", "2b",
++        "3b", "4b", "5b", "6b", "7b", "8b", "9b", "ab", "bb", "eb", "fb", "02", "22", "42", "62",
++        "82", "c2", "e2", "44", "54", "d4", "f4", "5c", "dc", "fc",
++    ]);
++}

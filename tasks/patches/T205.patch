@@ -1,0 +1,180 @@
+diff --git a/crates/bd-r65c02/src/exec.rs b/crates/bd-r65c02/src/exec.rs
+index 1c428e5..ad5af81 100644
+--- a/crates/bd-r65c02/src/exec.rs
++++ b/crates/bd-r65c02/src/exec.rs
+@@ -55,9 +55,15 @@ impl R65c02 {
+         bus.read(0x0100 | u16::from(self.s))
+     }
+ 
+-    /// Une instruction ; rend les cycles (interruptions : T205).
++    /// spec 10 §API : STP, interruption en attente, WAI, sinon une instruction ; rend les cycles.
+     pub fn step<B: Bus>(&mut self, bus: &mut B) -> u32 {
+-        if self.wait != Wait::None {
++        if self.wait == Wait::Stp {
++            return 1;
++        }
++        if let Some(n) = crate::interrupt::pending(self, bus) {
++            return n;
++        }
++        if self.wait == Wait::Wai {
+             return 1;
+         }
+         let op = self.fetch8(bus);
+@@ -66,7 +72,8 @@ impl R65c02 {
+             .or_else(|| crate::ops_alu::try_op(self, bus, op))
+             .or_else(|| crate::ops_rmw::try_op(self, bus, op))
+             .or_else(|| crate::ops_misc::try_op(self, bus, op))
+-            .or_else(|| crate::ops_branch::try_op(self, bus, op));
++            .or_else(|| crate::ops_branch::try_op(self, bus, op))
++            .or_else(|| crate::interrupt::try_op(self, bus, op));
+         base + extra.unwrap_or(0)
+     }
+ }
+diff --git a/crates/bd-r65c02/src/interrupt.rs b/crates/bd-r65c02/src/interrupt.rs
+new file mode 100644
+index 0000000..0fdf901
+--- /dev/null
++++ b/crates/bd-r65c02/src/interrupt.rs
+@@ -0,0 +1,64 @@
++//! Interruptions, BRK, RTI, WAI, STP (spec 10 §Interruptions, §WAI/STP).
++use crate::bus::Bus;
++use crate::regs::{R65c02, Wait, P_B, P_D, P_I, P_U, VEC_IRQ, VEC_NMI};
++use crate::tables::OPS;
++
++/// Empile PC et P, puis saute au vecteur. Rend 7.
++pub(crate) fn service<B: Bus>(c: &mut R65c02, bus: &mut B, vector: u16, brk: bool) -> u32 {
++    c.push8(bus, (c.pc >> 8) as u8);
++    c.push8(bus, c.pc as u8);
++    let pushed = if brk {
++        c.p | P_B | P_U
++    } else {
++        (c.p & !P_B) | P_U
++    };
++    c.push8(bus, pushed);
++    c.p = (c.p | P_I) & !P_D;
++    c.pc = R65c02::read16(bus, vector);
++    7
++}
++
++/// Interruption en attente : Some(cycles) si elle est servie, ou si elle réveille WAI.
++pub(crate) fn pending<B: Bus>(c: &mut R65c02, bus: &mut B) -> Option<u32> {
++    if c.nmi_pending {
++        c.nmi_pending = false;
++        c.wait = Wait::None;
++        return Some(service(c, bus, VEC_NMI, false));
++    }
++    if c.irq_line {
++        let was_waiting = c.wait == Wait::Wai;
++        c.wait = Wait::None;
++        if c.p & P_I == 0 {
++            return Some(service(c, bus, VEC_IRQ, false));
++        }
++        if was_waiting {
++            return None; // IRQ masquée : WAI se termine, l'instruction suivante s'exécute
++        }
++    }
++    None
++}
++
++pub(crate) fn try_op<B: Bus>(c: &mut R65c02, bus: &mut B, op: u8) -> Option<u32> {
++    match OPS[usize::from(op)].0 {
++        "brk" => {
++            c.pc = c.pc.wrapping_add(1); // octet de signature
++            Some(service(c, bus, VEC_IRQ, true) - 7)
++        }
++        "rti" => {
++            c.p = (c.pull8(bus) & !P_B) | P_U;
++            let lo = u16::from(c.pull8(bus));
++            let hi = u16::from(c.pull8(bus));
++            c.pc = (hi << 8) | lo;
++            Some(0)
++        }
++        "wai" => {
++            c.wait = Wait::Wai;
++            Some(0)
++        }
++        "stp" => {
++            c.wait = Wait::Stp;
++            Some(0)
++        }
++        _ => None,
++    }
++}
+diff --git a/crates/bd-r65c02/src/lib.rs b/crates/bd-r65c02/src/lib.rs
+index 80d4850..bc5f1e9 100644
+--- a/crates/bd-r65c02/src/lib.rs
++++ b/crates/bd-r65c02/src/lib.rs
+@@ -10,6 +10,7 @@ pub mod tables;
+ pub(crate) mod addressing;
+ pub(crate) mod alu;
+ pub mod exec;
++pub(crate) mod interrupt;
+ pub(crate) mod ops_alu;
+ pub(crate) mod ops_branch;
+ pub(crate) mod ops_load;
+diff --git a/crates/bd-r65c02/tests/t205.rs b/crates/bd-r65c02/tests/t205.rs
+new file mode 100644
+index 0000000..4314d41
+--- /dev/null
++++ b/crates/bd-r65c02/tests/t205.rs
+@@ -0,0 +1,48 @@
++mod unit;
++use bd_r65c02::Wait;
++use unit::*;
++
++#[test]
++fn irq_and_mask() {
++    let (c, m, n) = run_at(0x1234, &[0xEA], |c, m| {
++        (c.p, c.s, m.0[0xFFFE], m.0[0xFFFF]) = (0x20, 0xFF, 0x00, 0x90);
++        c.set_irq(true);
++    });
++    assert_eq!(
++        (n, m.0[0x1FF], m.0[0x1FE], m.0[0x1FD]),
++        (7, 0x12, 0x34, 0x20)
++    );
++    assert_eq!((c.p, c.pc, c.s), (0x24, 0x9000, 0xFC));
++    let (c, _, n) = run_at(0x1234, &[0xEA], |c, _| {
++        c.p = 0x2C;
++        c.set_irq(true);
++    });
++    assert_eq!((c.pc, n), (0x1235, 2));
++}
++
++#[test]
++fn nmi() {
++    let (c, m, _) = run_at(0x1234, &[0xEA], |c, m| {
++        (c.p, c.s, m.0[0xFFFA], m.0[0xFFFB]) = (0x28, 0xFF, 0x00, 0xA0);
++        c.set_nmi(true);
++    });
++    assert_eq!((m.0[0x1FD], c.p, c.pc), (0x28, 0x24, 0xA000));
++}
++
++#[test]
++fn wai_and_stp() {
++    let (mut c, mut m, n) = run_at(0x0300, &[0xCB, 0xEA], |c, _| c.p = I);
++    assert_eq!((n, c.pc, c.wait), (3, 0x0301, Wait::Wai));
++    assert_eq!((c.step(&mut m), c.pc), (1, 0x0301));
++    c.set_irq(true);
++    assert_eq!((c.step(&mut m), c.pc), (2, 0x0302));
++    let (mut c, mut m, _) = run(&[0xDB], |_, _| {});
++    assert_eq!(c.wait, Wait::Stp);
++    for _ in 0..3 {
++        assert_eq!(c.step(&mut m), 1);
++    }
++    c.set_nmi(true);
++    assert_eq!(c.step(&mut m), 1);
++    c.reset(&mut m);
++    assert_eq!(c.wait, Wait::None);
++}
+diff --git a/crates/bd-r65c02/tests/v_t205.rs b/crates/bd-r65c02/tests/v_t205.rs
+new file mode 100644
+index 0000000..69a5dad
+--- /dev/null
++++ b/crates/bd-r65c02/tests/v_t205.rs
+@@ -0,0 +1,6 @@
++mod common;
++
++#[test]
++fn vectors() {
++    common::run_opcodes(&["00", "40"]);
++}

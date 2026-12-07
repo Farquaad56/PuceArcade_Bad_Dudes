@@ -1,0 +1,87 @@
+diff --git a/crates/bd-r65c02/tests/programs.rs b/crates/bd-r65c02/tests/programs.rs
+new file mode 100644
+index 0000000..6cd22b3
+--- /dev/null
++++ b/crates/bd-r65c02/tests/programs.rs
+@@ -0,0 +1,47 @@
++mod unit;
++use bd_r65c02::R65c02;
++use unit::Ram;
++
++/// Programme(s) (org, octets), départ 0x0200, exécution jusqu'à `pc == end` : (cpu, mémoire, cycles).
++fn exec(parts: &[(u16, &[u8])], end: u16, s: u8) -> (R65c02, Ram, u32) {
++    let mut m = Ram(vec![0; 0x1_0000]);
++    for (org, bytes) in parts {
++        for (i, b) in bytes.iter().enumerate() {
++            m.0[usize::from(*org) + i] = *b;
++        }
++    }
++    let mut c = R65c02::new();
++    (c.pc, c.s) = (0x0200, s);
++    let mut cycles = 0;
++    for _ in 0..1000 {
++        if c.pc == end {
++            return (c, m, cycles);
++        }
++        cycles += c.step(&mut m);
++    }
++    panic!("pc {:04x} : fin {end:04x} jamais atteinte", c.pc);
++}
++
++#[test]
++fn sum_loop() {
++    let p = [
++        0xA2, 0x0A, 0xA9, 0x00, 0x18, 0x69, 0x03, 0xCA, 0xD0, 0xFB, 0x85, 0x00,
++    ];
++    let (c, m, cycles) = exec(&[(0x0200, &p)], 0x020C, 0xFF);
++    assert_eq!((m.0[0], c.x, cycles), (0x1E, 0, 78));
++}
++
++#[test]
++fn decimal() {
++    let p = [0xF8, 0x18, 0xA9, 0x58, 0x69, 0x46, 0xD8];
++    let (c, _, _) = exec(&[(0x0200, &p)], 0x0207, 0xFF);
++    assert_eq!((c.a, c.p & 0x01, c.p & 0x08), (0x04, 0x01, 0));
++}
++
++#[test]
++fn subroutine() {
++    let main = [0xA9, 0x11, 0x48, 0x20, 0x10, 0x02, 0x68, 0x00];
++    let sub = [0xA9, 0x22, 0x60];
++    let (c, _, _) = exec(&[(0x0200, &main), (0x0210, &sub)], 0x0207, 0xFF);
++    assert_eq!((c.a, c.s), (0x11, 0xFF));
++}
+diff --git a/crates/bd-r65c02/tests/v_all.rs b/crates/bd-r65c02/tests/v_all.rs
+new file mode 100644
+index 0000000..e1e1269
+--- /dev/null
++++ b/crates/bd-r65c02/tests/v_all.rs
+@@ -0,0 +1,14 @@
++mod common;
++
++#[test]
++fn all_opcodes() {
++    let (pass, fail, first) = common::run_all();
++    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../metrics");
++    std::fs::create_dir_all(dir).expect("metrics");
++    let json = format!(
++        "{{\"pass\":{pass},\"fail\":{fail},\"total\":{}}}\n",
++        pass + fail
++    );
++    std::fs::write(format!("{dir}/r65c02.json"), json).expect("r65c02.json");
++    assert_eq!(fail, 0, "{}", first.unwrap_or_default());
++}
+diff --git a/metrics/r65c02.baseline.json b/metrics/r65c02.baseline.json
+new file mode 100644
+index 0000000..9a68483
+--- /dev/null
++++ b/metrics/r65c02.baseline.json
+@@ -0,0 +1 @@
++{"pass":6350,"fail":0,"total":6350}
+diff --git a/metrics/r65c02.json b/metrics/r65c02.json
+new file mode 100644
+index 0000000..9a68483
+--- /dev/null
++++ b/metrics/r65c02.json
+@@ -0,0 +1 @@
++{"pass":6350,"fail":0,"total":6350}

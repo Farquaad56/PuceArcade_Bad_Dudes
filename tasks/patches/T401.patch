@@ -1,0 +1,3387 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 9d81f04..2685f57 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -559,6 +559,7 @@ dependencies = [
+ name = "bd-ym2203"
+ version = "0.1.0"
+ dependencies = [
++ "bincode",
+  "serde",
+ ]
+ 
+diff --git a/crates/bd-ym2203/Cargo.toml b/crates/bd-ym2203/Cargo.toml
+index c114916..9073dfb 100644
+--- a/crates/bd-ym2203/Cargo.toml
++++ b/crates/bd-ym2203/Cargo.toml
+@@ -6,3 +6,10 @@ license-file.workspace = true
+ 
+ [dependencies]
+ serde = { workspace = true }
++
++[dev-dependencies]
++bincode = { workspace = true }
++
++[features]
++default = ["serde"]
++serde = []
+diff --git a/crates/bd-ym2203/src/common.rs b/crates/bd-ym2203/src/common.rs
+new file mode 100644
+index 0000000..b07d205
+--- /dev/null
++++ b/crates/bd-ym2203/src/common.rs
+@@ -0,0 +1,265 @@
++// BSD 3-Clause License
++//
++// Copyright (c) 2021, Aaron Giles
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are met:
++//
++// 1. Redistributions of source code must retain the above copyright notice, this
++//    list of conditions and the following disclaimer.
++//
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++//
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from
++//    this software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++// Ported from: ref/ymfm/src/ymfm.h (lines 86-317)
++
++/// Extract a bitfield from the given value, starting at bit 'start' for a length of 'length' bits.
++#[inline]
++pub fn bitfield(value: u32, start: i32, length: i32) -> u32 {
++    (value >> start) & ((1 << length) - 1)
++}
++
++/// Extract a single bit from the given value at position 'b'.
++#[inline]
++pub fn bit(value: u32, b: i32) -> u32 {
++    (value >> b) & 1
++}
++
++/// Clamp between the minimum and maximum values provided.
++#[inline]
++pub fn clamp(value: i32, minval: i32, maxval: i32) -> i32 {
++    if value < minval {
++        return minval;
++    }
++    if value > maxval {
++        return maxval;
++    }
++    value
++}
++
++/// Count the number of leading zeros in a 32-bit value.
++#[inline]
++pub fn count_leading_zeros_u32(value: u32) -> u8 {
++    if value == 0 {
++        return 32;
++    }
++    // Use Rust's built-in clz (equivalent to __builtin_clz on GCC or _BitScanReverse on MSVC)
++    value.leading_zeros() as u8
++}
++
++/// Compute the result of a round trip through the encode/decode process.
++/// This is equivalent to encoding a 32-bit signed value to 3.10 floating point,
++/// then decoding it back to a 16-bit signed value.
++#[inline]
++pub fn roundtrip_fp(value: i32) -> i32 {
++    // Handle overflows first
++    if value < -32768 {
++        return -32768;
++    }
++    if value > 32767 {
++        return 32767;
++    }
++
++    // We need to count the number of leading sign bits after the sign.
++    // We can use count_leading_zeros if we invert negative values.
++    let scanvalue = value ^ (value >> 31);
++
++    // Exponent is related to the number of leading bits starting from bit 14.
++    let exponent = 7 - count_leading_zeros_u32((scanvalue as u32) << 17) as i32;
++
++    // Smallest exponent value allowed is 1.
++    let exponent = if exponent < 1 { 1 } else { exponent };
++
++    // Apply the shift back and forth to zero out bits that are lost.
++    let mask = (1 << (exponent - 1)) - 1;
++    value & !mask
++}
++
++// External I/O access classes (from ymfm.h enum access_class)
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum AccessClass {
++    IoPort = 0,
++    AdpcmA = 1,
++    AdpcmB = 2,
++    Pcm = 3,
++}
++
++/// Interface between the FM engine and the outside world.
++/// Provides hooks for timers, synchronization, and I/O.
++pub trait YmfmInterface {
++    /// Called when a write happens to the mode register.
++    fn sync_mode_write(&mut self, data: u8);
++
++    /// Called when the chip's status has changed.
++    fn sync_check_interrupts(&mut self);
++
++    /// Called when one of the two internal timers has changed state.
++    fn set_timer(&mut self, _tnum: u32, _duration_in_clocks: i32) {}
++
++    /// Called to indicate that the chip should be considered in a busy state.
++    fn set_busy_end(&mut self, _clocks: u32) {}
++
++    /// Called to see if the chip is still currently in a busy state.
++    fn is_busy(&self) -> bool {
++        false
++    }
++
++    /// Called when the state of the IRQ signal has changed.
++    fn update_irq(&mut self, _asserted: bool) {}
++
++    /// Called whenever data is read from outside of the chip.
++    fn external_read(&mut self, _type: AccessClass, _address: u32) -> u8 {
++        0
++    }
++
++    /// Called whenever data is written outside of the chip.
++    fn external_write(&mut self, _type: AccessClass, _address: u32, _data: u8) {}
++}
++
++/// Struct containing an array of output values.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct Output<const N: usize> {
++    #[cfg_attr(feature = "serde", serde(with = "crate::serde_arr"))]
++    pub data: [i32; N],
++}
++
++impl<const N: usize> Output<N> {
++    /// Clear all outputs to 0.
++    #[inline]
++    pub fn clear(&mut self) {
++        for i in 0..N {
++            self.data[i] = 0;
++        }
++    }
++
++    /// Clamp all outputs to a 16-bit signed value.
++    #[inline]
++    pub fn clamp16(&mut self) {
++        for i in 0..N {
++            self.data[i] = clamp(self.data[i], -32768, 32767);
++        }
++    }
++
++    /// Run each output value through the floating-point processor.
++    #[inline]
++    pub fn roundtrip_fp(&mut self) {
++        for i in 0..N {
++            self.data[i] = roundtrip_fp(self.data[i]);
++        }
++    }
++
++    /// Add another Output to this one (element-wise).
++    #[inline]
++    pub fn add(&mut self, other: &Output<N>) {
++        for i in 0..N {
++            self.data[i] += other.data[i];
++        }
++    }
++}
++
++// Envelope states (ymfm.h `envelope_state`).
++/// OPLL only.
++pub const EG_DEPRESS: usize = 0;
++pub const EG_ATTACK: usize = 1;
++pub const EG_DECAY: usize = 2;
++pub const EG_SUSTAIN: usize = 3;
++pub const EG_RELEASE: usize = 4;
++/// OPQ/OPZ only.
++pub const EG_REVERB: usize = 5;
++pub const EG_STATES: usize = 6;
++
++/// Interface inerte posée à la désérialisation, remplacée par `Ym2610::restore`.
++#[cfg(feature = "serde")]
++pub(crate) struct NullIntf;
++
++#[cfg(feature = "serde")]
++impl YmfmInterface for NullIntf {
++    fn sync_mode_write(&mut self, _data: u8) {}
++    fn sync_check_interrupts(&mut self) {}
++}
++
++#[cfg(feature = "serde")]
++pub(crate) fn null_intf() -> Box<dyn YmfmInterface> {
++    Box::new(NullIntf)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn test_bitfield() {
++        assert_eq!(bitfield(0b1011_0100, 2, 3), 0b101);
++    }
++
++    #[test]
++    fn test_bit() {
++        assert_eq!(bit(0x80, 7), 1);
++    }
++
++    #[test]
++    fn test_clamp() {
++        assert_eq!(clamp(300, -128, 127), 127);
++    }
++
++    #[test]
++    fn test_roundtrip_fp_zero() {
++        // value=0: scanvalue=0, clz(0<<17)=32, exponent=7-32=-25 -> max(-25,1)=1, mask=(1<<0)-1=0, result=0&~0=0
++        assert_eq!(roundtrip_fp(0), 0);
++    }
++
++    #[test]
++    fn test_roundtrip_fp_one() {
++        // value=1: scanvalue=1, clz(1<<17)=clz(0x20000)=15, exponent=7-15=-8 -> max(-8,1)=1, mask=(1<<0)-1=0, result=1&~0=1
++        assert_eq!(roundtrip_fp(1), 1);
++    }
++
++    #[test]
++    fn test_roundtrip_fp_511() {
++        // value=0x1FF (511): scanvalue=511, clz(511<<17)=6, exponent=7-6=1, mask=(1<<0)-1=0, result=511&~0=511
++        assert_eq!(roundtrip_fp(0x1FF), 511);
++    }
++
++    #[test]
++    fn test_roundtrip_fp_32767() {
++        // value=0x7FFF (32767): scanvalue=32767, clz(32767<<17)=0 (overflow wraps to 0xFFFE0000), exponent=7-0=7, mask=(1<<6)-1=63, result=32767&~63=32704
++        assert_eq!(roundtrip_fp(0x7FFF), 32704);
++    }
++
++    #[test]
++    fn test_roundtrip_fp_overflow() {
++        // value=0x12345 (74565) > 32767, so it overflows and returns 32767.
++        assert_eq!(roundtrip_fp(0x12345), 32767);
++    }
++
++    #[test]
++    fn test_output_clear_and_add() {
++        let mut out = Output::<2> { data: [0, 0] };
++        out.clear();
++        assert_eq!(out.data[0], 0);
++        assert_eq!(out.data[1], 0);
++
++        let other = Output::<2> { data: [10, 20] };
++        out.add(&other);
++        assert_eq!(out.data[0], 10);
++        assert_eq!(out.data[1], 20);
++    }
++}
+diff --git a/crates/bd-ym2203/src/fm_channel.rs b/crates/bd-ym2203/src/fm_channel.rs
+new file mode 100644
+index 0000000..05eed8a
+--- /dev/null
++++ b/crates/bd-ym2203/src/fm_channel.rs
+@@ -0,0 +1,423 @@
++// license:BSD-3-Clause
++// copyright-holders:Aaron Giles
++//! Canal FM : combine la sortie de 2 ou 4 opérateurs en un résultat final.
++//! Porté de ref/ymfm/src/ymfm_fm.h (l.250-345) et ymfm_fm.ipp (l.793-1077).
++//!
++//! PORT-NOTE : les opérateurs appartiennent à l'engine (T503e) : le canal garde des indices
++//! (`op: [Option<usize>; 4]`) dans le tableau `ops: &[FmOperator]` passé aux méthodes, ainsi que
++//! `regs: &OpnRegisters`. `save_restore`, `log_keyon` et les `output_rhythm_*` (OPL) ne sont pas portés.
++//! `output_*` prennent `&mut self` car `m_feedback_in` est `mutable` en C++.
++
++use crate::common::{bitfield, clamp, Output};
++use crate::fm_operator::FmOperator;
++use crate::opn_regs::OpnRegisters;
++
++// Table des algorithmes à 4 opérateurs (8 OPN/OPM + 4 OPL3).
++//
++//      ---------x opout[x] en entrée de l'opérateur 2
++//      ------xxx- opout[x] en entrée de l'opérateur 3
++//      ---xxx---- opout[x] en entrée de l'opérateur 4
++//      --x------- opout[1] dans la somme finale
++//      -x-------- opout[2] dans la somme finale
++//      x--------- opout[3] dans la somme finale
++const fn algorithm(
++    op2in: u16,
++    op3in: u16,
++    op4in: u16,
++    op1out: u16,
++    op2out: u16,
++    op3out: u16,
++) -> u16 {
++    op2in | (op3in << 1) | (op4in << 4) | (op1out << 7) | (op2out << 8) | (op3out << 9)
++}
++
++const ALGORITHM_OPS: [u16; 12] = [
++    algorithm(1, 2, 3, 0, 0, 0), //  0: O1 -> O2 -> O3 -> O4 -> out (O4)
++    algorithm(0, 5, 3, 0, 0, 0), //  1: (O1 + O2) -> O3 -> O4 -> out (O4)
++    algorithm(0, 2, 6, 0, 0, 0), //  2: (O1 + (O2 -> O3)) -> O4 -> out (O4)
++    algorithm(1, 0, 7, 0, 0, 0), //  3: ((O1 -> O2) + O3) -> O4 -> out (O4)
++    algorithm(1, 0, 3, 0, 1, 0), //  4: ((O1 -> O2) + (O3 -> O4)) -> out (O2+O4)
++    algorithm(1, 1, 1, 0, 1, 1), //  5: ((O1 -> O2) + (O1 -> O3) + (O1 -> O4)) -> out (O2+O3+O4)
++    algorithm(1, 0, 0, 0, 1, 1), //  6: ((O1 -> O2) + O3 + O4) -> out (O2+O3+O4)
++    algorithm(0, 0, 0, 1, 1, 1), //  7: (O1 + O2 + O3 + O4) -> out (O1+O2+O3+O4)
++    algorithm(1, 2, 3, 0, 0, 0), //  8: comme 0
++    algorithm(0, 2, 3, 1, 0, 0), //  9: (O1 + (O2 -> O3 -> O4)) -> out (O1+O4)
++    algorithm(1, 0, 3, 0, 1, 0), // 10: comme 4
++    algorithm(0, 2, 0, 1, 0, 1), // 11: (O1 + (O2 -> O3) + O4) -> out (O1+O3+O4)
++];
++
++#[derive(Clone, Debug)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct FmChannel {
++    /// Décalage de canal dans les registres.
++    choffs: u32,
++    /// Mémoire de feedback de l'opérateur 1.
++    feedback: [i16; 2],
++    /// Prochaine entrée de feedback de l'opérateur 1 (fixée dans output).
++    feedback_in: i16,
++    /// Indices (dans le tableau d'opérateurs de l'engine) de jusqu'à 4 opérateurs.
++    op: [Option<usize>; 4],
++}
++
++impl FmChannel {
++    /// Constructeur.
++    pub fn new(choffs: u32) -> Self {
++        FmChannel {
++            choffs,
++            feedback: [0, 0],
++            feedback_in: 0,
++            op: [None; 4],
++        }
++    }
++
++    /// Remet l'état du canal à zéro.
++    pub fn reset(&mut self) {
++        self.feedback = [0, 0];
++        self.feedback_in = 0;
++    }
++
++    pub fn choffs(&self) -> u32 {
++        self.choffs
++    }
++
++    /// Assigne un opérateur (par indice dans `ops`) ; le canal courant lui est communiqué.
++    pub fn assign(&mut self, index: usize, op: Option<usize>, ops: &mut [FmOperator]) {
++        self.op[index] = op;
++        if let Some(i) = op {
++            ops[i].set_choffs(self.choffs);
++        }
++    }
++
++    /// Canal à 4 opérateurs ? (OPNA : OPERATORS / CHANNELS == 4, DYNAMIC_OPS faux)
++    pub fn is4op(&self) -> bool {
++        OpnRegisters::OPERATORS / OpnRegisters::CHANNELS == 4
++    }
++
++    pub fn debug_operator(&self, index: usize) -> Option<usize> {
++        self.op[index]
++    }
++
++    /// Signale un key on/off aux opérateurs du canal.
++    pub fn keyonoff(&mut self, states: u32, keyon_type: u32, ops: &mut [FmOperator]) {
++        for opnum in 0..self.op.len() {
++            if let Some(i) = self.op[opnum] {
++                ops[i].keyonoff(bitfield(states, opnum as i32, 1), keyon_type);
++            }
++        }
++    }
++
++    /// Prépare avant l'horloge ; true si au moins un opérateur est actif.
++    pub fn prepare(&mut self, ops: &mut [FmOperator], regs: &OpnRegisters) -> bool {
++        let mut active_mask = 0u32;
++
++        // prépare tous les opérateurs et détermine s'ils sont actifs
++        for opnum in 0..self.op.len() {
++            if let Some(i) = self.op[opnum] {
++                if ops[i].prepare(regs) {
++                    active_mask |= 1 << opnum;
++                }
++            }
++        }
++
++        active_mask != 0
++    }
++
++    /// Horloge principale de tous les opérateurs.
++    pub fn clock(
++        &mut self,
++        env_counter: u32,
++        lfo_raw_pm: i32,
++        ops: &mut [FmOperator],
++        regs: &OpnRegisters,
++    ) {
++        // fait avancer le feedback
++        self.feedback[0] = self.feedback[1];
++        self.feedback[1] = self.feedback_in;
++
++        for opnum in 0..self.op.len() {
++            if let Some(i) = self.op[opnum] {
++                ops[i].clock(env_counter, lfo_raw_pm, regs);
++            }
++        }
++    }
++
++    /// Combine 2 opérateurs selon l'algorithme ; somme selon `rshift` et `clipmax`.
++    pub fn output_2op(
++        &mut self,
++        output: &mut Output<2>,
++        rshift: u32,
++        clipmax: i32,
++        ops: &[FmOperator],
++        regs: &OpnRegisters,
++    ) {
++        // les 2 premiers opérateurs doivent exister
++        let o1 = &ops[self.op[0].expect("operateur 1")];
++        let o2 = &ops[self.op[1].expect("operateur 2")];
++
++        // l'AM est identique pour tous les opérateurs : calculée une fois
++        let am_offset = regs.lfo_am_offset(self.choffs);
++
++        // l'opérateur 1 a un auto-feedback optionnel
++        let mut opmod: i32 = 0;
++        let feedback = regs.ch_feedback(self.choffs);
++        if feedback != 0 {
++            opmod = (self.feedback[0] as i32 + self.feedback[1] as i32) >> (10 - feedback);
++        }
++
++        // volume 14 bits de l'opérateur 1 et mise à jour du feedback
++        // PORT-NOTE : `op1value = m_feedback_in = ...` : la valeur est tronquée en int16.
++        self.feedback_in =
++            o1.compute_volume(o1.phase().wrapping_add(opmod as u32), am_offset, regs) as i16;
++        let op1value = self.feedback_in as i32;
++
++        // inutile de continuer si toutes les sorties sont coupées
++        if regs.ch_output_any(self.choffs) == 0 {
++            return;
++        }
++
++        // algorithmes à deux opérateurs :
++        //    0: O1 -> O2 -> out
++        //    1: (O1 + O2) -> out
++        let result = if bitfield(regs.ch_algorithm(self.choffs), 0, 1) == 0 {
++            // MODULATOR_DELAY est faux sur OPN : on utilise l'échantillon courant
++            opmod = op1value >> 1;
++            o2.compute_volume(o2.phase().wrapping_add(opmod as u32), am_offset, regs) >> rshift
++        } else {
++            let mut r = op1value >> rshift;
++            r += o2.compute_volume(o2.phase(), am_offset, regs) >> rshift;
++            let clipmin = -clipmax - 1;
++            clamp(r, clipmin, clipmax)
++        };
++
++        // ajoute à la sortie
++        self.add_to_output(output, result, regs);
++    }
++
++    /// Combine 4 opérateurs selon l'algorithme ; somme selon `rshift` et `clipmax`.
++    pub fn output_4op(
++        &mut self,
++        output: &mut Output<2>,
++        rshift: u32,
++        clipmax: i32,
++        ops: &[FmOperator],
++        regs: &OpnRegisters,
++    ) {
++        // les 4 opérateurs doivent exister
++        let o1 = &ops[self.op[0].expect("operateur 1")];
++        let o2 = &ops[self.op[1].expect("operateur 2")];
++        let o3 = &ops[self.op[2].expect("operateur 3")];
++        let o4 = &ops[self.op[3].expect("operateur 4")];
++
++        // l'AM est identique pour tous les opérateurs : calculée une fois
++        let am_offset = regs.lfo_am_offset(self.choffs);
++
++        // l'opérateur 1 a un auto-feedback optionnel
++        let mut opmod: i32 = 0;
++        let feedback = regs.ch_feedback(self.choffs);
++        if feedback != 0 {
++            opmod = (self.feedback[0] as i32 + self.feedback[1] as i32) >> (10 - feedback);
++        }
++
++        // volume 14 bits de l'opérateur 1 et mise à jour du feedback
++        self.feedback_in =
++            o1.compute_volume(o1.phase().wrapping_add(opmod as u32), am_offset, regs) as i16;
++        let op1value = self.feedback_in as i32;
++
++        // inutile de continuer si toutes les sorties sont coupées
++        if regs.ch_output_any(self.choffs) == 0 {
++            return;
++        }
++
++        // OPM/OPN : 8 algorithmes de connexion pour 4 opérateurs (OPL3 en ajoute 4, numérotés 8-11).
++        // Les opérateurs sont calculés dans l'ordre, les entrées lues dans le tableau opout :
++        //    0 = 0, 1 = O1, 2 = O2, 3 = O3, 4 = (O4), 5 = O1+O2, 6 = O1+O3, 7 = O2+O3
++        let algorithm_ops = ALGORITHM_OPS[regs.ch_algorithm(self.choffs) as usize] as u32;
++
++        // PORT-NOTE : opout est un int16_t[8] en C++ : chaque valeur est tronquée en 16 bits.
++        let mut opout = [0i16; 8];
++        opout[0] = 0;
++        opout[1] = op1value as i16;
++
++        // volume 14 bits de l'opérateur 2
++        opmod = (opout[bitfield(algorithm_ops, 0, 1) as usize] as i32) >> 1;
++        opout[2] = o2.compute_volume(o2.phase().wrapping_add(opmod as u32), am_offset, regs) as i16;
++        opout[5] = (opout[1] as i32 + opout[2] as i32) as i16;
++
++        // volume 14 bits de l'opérateur 3
++        opmod = (opout[bitfield(algorithm_ops, 1, 3) as usize] as i32) >> 1;
++        opout[3] = o3.compute_volume(o3.phase().wrapping_add(opmod as u32), am_offset, regs) as i16;
++        opout[6] = (opout[1] as i32 + opout[3] as i32) as i16;
++        opout[7] = (opout[2] as i32 + opout[3] as i32) as i16;
++
++        // volume 14 bits de l'opérateur 4 (valeur de bruit possible sur OPM) ;
++        // tous les algorithmes consomment au minimum la sortie de l'OP4
++        let mut result: i32;
++        if regs.noise_enable() != 0 && self.choffs == 7 {
++            result = o4.compute_noise_volume(am_offset, regs);
++        } else {
++            opmod = (opout[bitfield(algorithm_ops, 4, 3) as usize] as i32) >> 1;
++            result = o4.compute_volume(o4.phase().wrapping_add(opmod as u32), am_offset, regs);
++        }
++        result >>= rshift;
++
++        // ajoute éventuellement OP1, OP2, OP3
++        let clipmin = -clipmax - 1;
++        if bitfield(algorithm_ops, 7, 1) != 0 {
++            result = clamp(result + ((opout[1] as i32) >> rshift), clipmin, clipmax);
++        }
++        if bitfield(algorithm_ops, 8, 1) != 0 {
++            result = clamp(result + ((opout[2] as i32) >> rshift), clipmin, clipmax);
++        }
++        if bitfield(algorithm_ops, 9, 1) != 0 {
++            result = clamp(result + ((opout[3] as i32) >> rshift), clipmin, clipmax);
++        }
++
++        // ajoute à la sortie
++        self.add_to_output(output, result, regs);
++    }
++
++    /// Ajoute une valeur aux sorties selon les validations de canal (OUTPUTS = 2).
++    fn add_to_output(&self, output: &mut Output<2>, value: i32, regs: &OpnRegisters) {
++        if regs.ch_output_0(self.choffs) != 0 {
++            output.data[0] += value;
++        }
++        if regs.ch_output_1(self.choffs) != 0 {
++            output.data[1] += value;
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::common::EG_SUSTAIN;
++    use crate::fm_operator::KEYON_NORMAL;
++    use crate::fm_tables::attenuation_to_volume;
++
++    fn setup() -> (OpnRegisters, Vec<FmOperator>, FmChannel) {
++        let mut regs = OpnRegisters::new();
++        regs.reset();
++        let mut ops: Vec<FmOperator> = (0..4).map(FmOperator::new).collect();
++        let mut ch = FmChannel::new(0);
++        for i in 0..4 {
++            ch.assign(i, Some(i), &mut ops);
++            ops[i].test_set_envelope(0, EG_SUSTAIN);
++        }
++        (regs, ops, ch)
++    }
++
++    fn set_alg(regs: &mut OpnRegisters, alg: u8) {
++        let (mut c, mut m) = (0, 0);
++        regs.write(0xB0, alg, &mut c, &mut m);
++    }
++
++    /// Volume d'un opérateur à atténuation 0 et phase 0.
++    fn v0(regs: &OpnRegisters) -> i32 {
++        let sin = regs.waveform()[0] as u32;
++        let v = attenuation_to_volume(sin & 0x7fff) as i32;
++        if sin & 0x8000 != 0 {
++            -v
++        } else {
++            v
++        }
++    }
++
++    #[test]
++    fn algorithm_7_sums_four_operators() {
++        let (mut regs, ops, mut ch) = setup();
++        set_alg(&mut regs, 7);
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_4op(&mut out, 0, 32767, &ops, &regs);
++        assert_ne!(v0(&regs), 0);
++        assert_eq!(out.data[0], 4 * v0(&regs));
++        assert_eq!(out.data[1], 4 * v0(&regs));
++    }
++
++    #[test]
++    fn algorithm_0_depends_on_op4_only_without_modulation() {
++        let (mut regs, mut ops, mut ch) = setup();
++        set_alg(&mut regs, 0);
++        // op4 coupé : sortie nulle quels que soient op1..3
++        ops[3].test_set_envelope(0x3ff, EG_SUSTAIN);
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_4op(&mut out, 0, 32767, &ops, &regs);
++        assert_eq!(out.data, [0, 0]);
++        // seul op4 actif : sortie = volume(0)
++        ops[3].test_set_envelope(0, EG_SUSTAIN);
++        for op in ops.iter_mut().take(3) {
++            op.test_set_envelope(0x3ff, EG_SUSTAIN);
++        }
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_4op(&mut out, 0, 32767, &ops, &regs);
++        assert_eq!(out.data[0], v0(&regs));
++    }
++
++    #[test]
++    fn output_is_clamped_to_clipmax() {
++        let (mut regs, ops, mut ch) = setup();
++        set_alg(&mut regs, 7);
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_4op(&mut out, 0, 100, &ops, &regs);
++        assert_eq!(out.data, [100, 100]);
++    }
++
++    #[test]
++    fn output_respects_channel_enables_and_rshift() {
++        let (mut regs, ops, mut ch) = setup();
++        set_alg(&mut regs, 7);
++        let (mut c, mut m) = (0, 0);
++        regs.write(0xB4, 0x80, &mut c, &mut m); // gauche seulement
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_4op(&mut out, 1, 32767, &ops, &regs);
++        assert_eq!(out.data[0], (v0(&regs) >> 1) * 4);
++        assert_eq!(out.data[1], 0);
++        regs.write(0xB4, 0x00, &mut c, &mut m); // tout coupé : feedback mis à jour, pas de sortie
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_4op(&mut out, 0, 32767, &ops, &regs);
++        assert_eq!(out.data, [0, 0]);
++    }
++
++    #[test]
++    fn two_op_algorithms() {
++        let (mut regs, ops, mut ch) = setup();
++        set_alg(&mut regs, 1); // (O1 + O2)
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_2op(&mut out, 0, 32767, &ops, &regs);
++        assert_eq!(out.data[0], 2 * v0(&regs));
++        set_alg(&mut regs, 0); // O1 -> O2 : phase de O2 décalée de v0 >> 1
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_2op(&mut out, 0, 32767, &ops, &regs);
++        let expected = ops[1].compute_volume((v0(&regs) >> 1) as u32, 0, &regs);
++        assert_eq!(out.data[0], expected);
++    }
++
++    #[test]
++    fn feedback_shifts_through_clock() {
++        let (mut regs, mut ops, mut ch) = setup();
++        set_alg(&mut regs, 7);
++        let mut out = Output::<2> { data: [0; 2] };
++        ch.output_4op(&mut out, 0, 32767, &ops, &regs);
++        assert_eq!(ch.feedback_in as i32, v0(&regs));
++        ch.clock(0, 0, &mut ops, &regs);
++        assert_eq!(ch.feedback, [0, v0(&regs) as i16]);
++        ch.clock(0, 0, &mut ops, &regs);
++        assert_eq!(ch.feedback, [v0(&regs) as i16, v0(&regs) as i16]);
++        ch.reset();
++        assert_eq!(ch.feedback, [0, 0]);
++    }
++
++    #[test]
++    fn keyonoff_and_prepare() {
++        let (regs, mut ops, mut ch) = setup();
++        for op in ops.iter_mut() {
++            op.reset();
++        }
++        assert!(!ch.prepare(&mut ops, &regs)); // tous en release silencieux
++        ch.keyonoff(0b0101, KEYON_NORMAL, &mut ops);
++        assert!(ch.prepare(&mut ops, &regs));
++        assert_ne!(ops[0].debug_eg_state(), crate::common::EG_RELEASE);
++        assert_eq!(ops[1].debug_eg_state(), crate::common::EG_RELEASE);
++        assert_ne!(ops[2].debug_eg_state(), crate::common::EG_RELEASE);
++        assert!(ch.is4op());
++    }
++}
+diff --git a/crates/bd-ym2203/src/fm_engine.rs b/crates/bd-ym2203/src/fm_engine.rs
+new file mode 100644
+index 0000000..c413200
+--- /dev/null
++++ b/crates/bd-ym2203/src/fm_engine.rs
+@@ -0,0 +1,557 @@
++// license:BSD-3-Clause
++// copyright-holders:Aaron Giles
++//! Moteur FM : un ensemble d'opérateurs et de canaux formant un coeur FM Yamaha.
++//! Porté de ref/ymfm/src/ymfm_fm.h (l.345-463) et ymfm_fm.ipp (l.1180-1592).
++//!
++//! PORT-NOTE : `fm_engine_base<opn_registers_base<true>>` devient un type concret. L'interface hôte
++//! est passée en argument (`intf: &mut dyn YmfmInterface`) aux méthodes qui l'appellent. Dans ymfm,
++//! `ymfm_sync_mode_write` et `ymfm_sync_check_interrupts` appellent par défaut directement
++//! `engine_mode_write` / `engine_check_interrupts` : ce comportement par défaut est reproduit ici
++//! (appel direct), car un trait Rust ne peut pas rappeler le moteur qui le borrow. `save_restore`,
++//! le log des écritures, les `output_rhythm_*` et la branche `rhythm_enable` (OPL) ne sont pas portés.
++//! `DYNAMIC_OPS` est faux pour l'OPN : `assign_operators` n'est appelé qu'à la construction.
++
++use crate::common::{bitfield, Output, YmfmInterface};
++use crate::fm_channel::FmChannel;
++use crate::fm_operator::{FmOperator, KEYON_CSM, KEYON_NORMAL};
++use crate::opn_regs::OpnRegisters;
++
++const CHANNELS: usize = OpnRegisters::CHANNELS as usize;
++const OPERATORS: usize = OpnRegisters::OPERATORS as usize;
++const ALL_CHANNELS: u32 = OpnRegisters::ALL_CHANNELS;
++
++#[derive(Clone, Debug)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct FmEngine {
++    /// Compteur d'enveloppe ; les 2 bits bas sont un sous-compteur.
++    env_counter: u32,
++    /// Registre de statut courant.
++    status: u8,
++    /// Facteur de prescale (2/3/6).
++    clock_prescale: u8,
++    /// Masque des bits qui signalent des IRQ.
++    irq_mask: u8,
++    /// État IRQ courant.
++    irq_state: u8,
++    /// État de marche des deux timers.
++    timer_running: [u8; 2],
++    /// 8 bits bas du nombre total d'horloges traitées.
++    total_clocks: u8,
++    /// Masque des canaux actifs (calculé par prepare).
++    active_channels: u32,
++    /// Masque des canaux modifiés.
++    modified_channels: u32,
++    /// Compteur pour les balayages périodiques de prepare.
++    prepare_count: u32,
++    /// Accès aux registres.
++    regs: OpnRegisters,
++    channel: [FmChannel; CHANNELS],
++    operator: [FmOperator; OPERATORS],
++}
++
++impl Default for FmEngine {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl FmEngine {
++    pub const OUTPUTS: u32 = OpnRegisters::OUTPUTS;
++    pub const CHANNELS: u32 = OpnRegisters::CHANNELS;
++    pub const ALL_CHANNELS: u32 = OpnRegisters::ALL_CHANNELS;
++    pub const OPERATORS: u32 = OpnRegisters::OPERATORS;
++    pub const STATUS_TIMERA: u8 = OpnRegisters::STATUS_TIMERA;
++    pub const STATUS_TIMERB: u8 = OpnRegisters::STATUS_TIMERB;
++    pub const STATUS_BUSY: u8 = OpnRegisters::STATUS_BUSY;
++    pub const STATUS_IRQ: u8 = OpnRegisters::STATUS_IRQ;
++
++    /// Constructeur.
++    pub fn new() -> Self {
++        let mut engine = FmEngine {
++            env_counter: 0,
++            status: 0,
++            clock_prescale: OpnRegisters::DEFAULT_PRESCALE as u8,
++            irq_mask: Self::STATUS_TIMERA | Self::STATUS_TIMERB,
++            irq_state: 0,
++            timer_running: [0, 0],
++            total_clocks: 0,
++            active_channels: ALL_CHANNELS,
++            modified_channels: ALL_CHANNELS,
++            prepare_count: 0,
++            regs: OpnRegisters::new(),
++            // crée les canaux
++            channel: std::array::from_fn(|chnum| {
++                FmChannel::new(OpnRegisters::channel_offset(chnum as u32))
++            }),
++            // crée les opérateurs
++            operator: std::array::from_fn(|opnum| {
++                FmOperator::new(OpnRegisters::operator_offset(opnum as u32))
++            }),
++        };
++
++        // affectation initiale des opérateurs
++        engine.assign_operators();
++        engine
++    }
++
++    /// Remet l'état global à zéro.
++    pub fn reset(&mut self, intf: &mut dyn YmfmInterface) {
++        // remet à zéro tous les bits de statut
++        self.set_reset_status(0, 0xff, intf);
++
++        // initialisation propre au type de registres
++        self.regs.reset();
++
++        // écrit explicitement le registre de mode car il a des effets de bord
++        self.write(OpnRegisters::REG_MODE as u16, 0, intf);
++
++        // remet à zéro les canaux
++        for chan in self.channel.iter_mut() {
++            chan.reset();
++        }
++
++        // remet à zéro les opérateurs
++        for op in self.operator.iter_mut() {
++            op.reset();
++        }
++    }
++
++    /// Fonction d'horloge principale : fait avancer tous les canaux d'un pas.
++    pub fn clock(&mut self, chanmask: u32) -> u32 {
++        // met à jour le compteur d'horloge
++        self.total_clocks = self.total_clocks.wrapping_add(1);
++
++        // si quelque chose a été modifié, prépare ; prépare aussi tous les 4k échantillons
++        // pour détecter les notes qui se terminent
++        // PORT-NOTE : `m_prepare_count++` n'est évalué que si `m_modified_channels == 0` (court-circuit).
++        let need_prepare = if self.modified_channels != 0 {
++            true
++        } else {
++            let c = self.prepare_count >= 4096;
++            self.prepare_count = self.prepare_count.wrapping_add(1);
++            c
++        };
++        if need_prepare {
++            // appelle chaque canal pour qu'il se prépare
++            self.active_channels = 0;
++            for chnum in 0..CHANNELS {
++                if bitfield(chanmask, chnum as i32, 1) != 0
++                    && self.channel[chnum].prepare(&mut self.operator, &self.regs)
++                {
++                    self.active_channels |= 1 << chnum;
++                }
++            }
++
++            // remet à zéro les canaux modifiés et le compteur de prepare
++            self.modified_channels = 0;
++            self.prepare_count = 0;
++        }
++
++        // diviseur d'horloge d'enveloppe (3 pour l'OPN) : incrémente de 1 et déborde manuellement
++        // quand on atteint le diviseur
++        self.env_counter = self.env_counter.wrapping_add(1);
++        if bitfield(self.env_counter, 0, 2) == OpnRegisters::EG_CLOCK_DIVIDER {
++            self.env_counter = self
++                .env_counter
++                .wrapping_add(4 - OpnRegisters::EG_CLOCK_DIVIDER);
++        }
++
++        // cadence le générateur de bruit et le LFO
++        let lfo_raw_pm = self.regs.clock_noise_and_lfo();
++
++        // met à jour l'état de tous les canaux et opérateurs
++        for chnum in 0..CHANNELS {
++            if bitfield(chanmask, chnum as i32, 1) != 0 {
++                self.channel[chnum].clock(
++                    self.env_counter,
++                    lfo_raw_pm,
++                    &mut self.operator,
++                    &self.regs,
++                );
++            }
++        }
++
++        // retourne le compteur d'enveloppe (sert à cadencer l'ADPCM-A)
++        self.env_counter
++    }
++
++    /// Calcule la somme des sorties des canaux concernés.
++    pub fn output(&mut self, output: &mut Output<2>, rshift: u32, clipmax: i32, mut chanmask: u32) {
++        // exclut les canaux inactifs
++        chanmask &= self.active_channels;
++
++        // PORT-NOTE : la branche `rhythm_enable` (OPL) est omise : toujours 0 sur OPN.
++        // somme sur tous les canaux voulus
++        for chnum in 0..CHANNELS {
++            if bitfield(chanmask, chnum as i32, 1) != 0 {
++                if self.channel[chnum].is4op() {
++                    self.channel[chnum].output_4op(
++                        output,
++                        rshift,
++                        clipmax,
++                        &self.operator,
++                        &self.regs,
++                    );
++                } else {
++                    self.channel[chnum].output_2op(
++                        output,
++                        rshift,
++                        clipmax,
++                        &self.operator,
++                        &self.regs,
++                    );
++                }
++            }
++        }
++    }
++
++    /// Gère les écritures dans les registres OPN.
++    pub fn write(&mut self, regnum: u16, data: u8, intf: &mut dyn YmfmInterface) {
++        // cas spécial : les écritures du registre de mode peuvent affecter les IRQ ;
++        // ymfm les planifie via l'interface pour garantir l'ordre avec les timers
++        if regnum as u32 == OpnRegisters::REG_MODE {
++            self.engine_mode_write(data, intf);
++            return;
++        }
++
++        // pour l'instant on marque tous les canaux comme modifiés
++        self.modified_channels = ALL_CHANNELS;
++
++        // la plupart des écritures sont passives, consommées seulement au besoin
++        let mut keyon_channel = 0u32;
++        let mut keyon_opmask = 0u32;
++        if self
++            .regs
++            .write(regnum, data, &mut keyon_channel, &mut keyon_opmask)
++        {
++            // écritures du ou des registres key on
++            if (keyon_channel as usize) < CHANNELS {
++                // key on/off d'un canal normal
++                self.channel[keyon_channel as usize].keyonoff(
++                    keyon_opmask,
++                    KEYON_NORMAL,
++                    &mut self.operator,
++                );
++            }
++            // PORT-NOTE : cas spécial des canaux rythme OPL (CHANNELS >= 9) omis.
++        }
++    }
++
++    /// État courant des drapeaux de statut.
++    pub fn status(&self) -> u8 {
++        self.status & !Self::STATUS_BUSY & !(self.regs.status_mask() as u8)
++    }
++
++    /// Met/remet des bits du registre de statut en mettant à jour l'IRQ.
++    pub fn set_reset_status(&mut self, set: u8, reset: u8, intf: &mut dyn YmfmInterface) -> u8 {
++        self.status = (self.status | set) & !(reset | Self::STATUS_BUSY);
++        self.engine_check_interrupts(intf);
++        self.status & !(self.regs.status_mask() as u8)
++    }
++
++    /// Fixe le masque d'IRQ.
++    pub fn set_irq_mask(&mut self, mask: u8, intf: &mut dyn YmfmInterface) {
++        self.irq_mask = mask;
++        self.engine_check_interrupts(intf);
++    }
++
++    /// Prescale d'horloge courant.
++    pub fn clock_prescale(&self) -> u32 {
++        self.clock_prescale as u32
++    }
++
++    /// Fixe le facteur de prescale (2/3/6).
++    pub fn set_clock_prescale(&mut self, prescale: u32) {
++        self.clock_prescale = prescale as u8;
++    }
++
++    /// Calcule la fréquence d'échantillonnage.
++    pub fn sample_rate(&self, baseclock: u32) -> u32 {
++        baseclock / (self.clock_prescale as u32 * OpnRegisters::OPERATORS)
++    }
++
++    /// Accès aux registres.
++    pub fn regs(&self) -> &OpnRegisters {
++        &self.regs
++    }
++
++    pub fn regs_mut(&mut self) -> &mut OpnRegisters {
++        &mut self.regs
++    }
++
++    /// Invalide les caches.
++    pub fn invalidate_caches(&mut self) {
++        self.modified_channels = ALL_CHANNELS;
++    }
++
++    pub fn debug_channel(&self, index: usize) -> &FmChannel {
++        &self.channel[index]
++    }
++
++    pub fn debug_operator(&self, index: usize) -> &FmOperator {
++        &self.operator[index]
++    }
++
++    /// Callback de timer, appelé par l'interface quand un timer expire.
++    pub fn engine_timer_expired(&mut self, tnum: u32, intf: &mut dyn YmfmInterface) {
++        debug_assert!(tnum == 0 || tnum == 1);
++
++        // met à jour le statut
++        if tnum == 0 && self.regs.enable_timer_a() != 0 {
++            self.set_reset_status(Self::STATUS_TIMERA, 0, intf);
++        } else if tnum == 1 && self.regs.enable_timer_b() != 0 {
++            self.set_reset_status(Self::STATUS_TIMERB, 0, intf);
++        }
++
++        // si le timer A expire en mode CSM, déclenche CSM sur tous les canaux concernés
++        if tnum == 0 && self.regs.csm() != 0 {
++            for chnum in 0..CHANNELS {
++                if bitfield(OpnRegisters::CSM_TRIGGER_MASK, chnum as i32, 1) != 0 {
++                    self.channel[chnum].keyonoff(0xf, KEYON_CSM, &mut self.operator);
++                    self.modified_channels |= 1 << chnum;
++                }
++            }
++        }
++
++        // relance
++        self.timer_running[tnum as usize] = 0;
++        self.update_timer(tnum, 1, 0, intf);
++    }
++
++    /// Vérifie les sources d'interruption ; appelé par l'interface après synchronisation.
++    pub fn engine_check_interrupts(&mut self, intf: &mut dyn YmfmInterface) {
++        // met à jour l'état
++        let old_state = self.irq_state;
++        self.irq_state =
++            u8::from((self.status & self.irq_mask & !(self.regs.status_mask() as u8)) != 0);
++
++        // positionne le bit de statut IRQ
++        // PORT-NOTE : STATUS_IRQ vaut 0 pour l'OPN, ces opérations sont sans effet (conservées pour fidélité).
++        #[allow(clippy::identity_op)]
++        if self.irq_state != 0 {
++            self.status |= Self::STATUS_IRQ;
++        } else {
++            self.status &= !Self::STATUS_IRQ;
++        }
++
++        // si l'état a changé, signale le nouvel état
++        if old_state != self.irq_state {
++            intf.update_irq(self.irq_state != 0);
++        }
++    }
++
++    /// Gère une écriture du registre de mode (via le callback de timer).
++    pub fn engine_mode_write(&mut self, data: u8, intf: &mut dyn YmfmInterface) {
++        // marque tous les canaux comme modifiés
++        self.modified_channels = ALL_CHANNELS;
++
++        // écrit réellement le registre de mode maintenant
++        let (mut dummy1, mut dummy2) = (0u32, 0u32);
++        self.regs.write(
++            OpnRegisters::REG_MODE as u16,
++            data,
++            &mut dummy1,
++            &mut dummy2,
++        );
++
++        // remet à zéro le statut d'IRQ : à l'écriture tous les autres bits sont ignorés
++        if self.regs.irq_reset() != 0 {
++            self.set_reset_status(0, 0x78, intf);
++        } else {
++            // remet à zéro le statut des timers
++            let mut reset_mask = 0u8;
++            if self.regs.reset_timer_b() != 0 {
++                reset_mask |= OpnRegisters::STATUS_TIMERB;
++            }
++            if self.regs.reset_timer_a() != 0 {
++                reset_mask |= OpnRegisters::STATUS_TIMERA;
++            }
++            self.set_reset_status(0, reset_mask, intf);
++
++            // charge les timers ; le timer B reçoit un petit ajustement négatif car le multiplicateur
++            // *16 tourne librement : le premier tick d'horloge est un peu plus court
++            let load_b = self.regs.load_timer_b();
++            let load_a = self.regs.load_timer_a();
++            self.update_timer(1, load_b, -((self.total_clocks & 15) as i32), intf);
++            self.update_timer(0, load_a, 0, intf);
++        }
++    }
++
++    /// Récupère l'affectation courante opérateurs -> canaux et l'applique.
++    fn assign_operators(&mut self) {
++        let map = self.regs.operator_map();
++
++        for (chnum, chan_map) in map.iter().enumerate() {
++            for index in 0..4usize {
++                let opnum = bitfield(*chan_map, 8 * index as i32, 8);
++                let op = if opnum == 0xff {
++                    None
++                } else {
++                    Some(opnum as usize)
++                };
++                self.channel[chnum].assign(index, op, &mut self.operator);
++            }
++        }
++    }
++
++    /// Met à jour l'état du timer donné.
++    fn update_timer(
++        &mut self,
++        tnum: u32,
++        enable: u32,
++        delta_clocks: i32,
++        intf: &mut dyn YmfmInterface,
++    ) {
++        // si le timer est actif mais pas encore armé, on l'arme
++        if enable != 0 && self.timer_running[tnum as usize] == 0 {
++            // la période vient des registres et diffère pour chaque timer
++            let mut period = if tnum == 0 {
++                1024u32.wrapping_sub(self.regs.timer_a_value())
++            } else {
++                16u32.wrapping_mul(256u32.wrapping_sub(self.regs.timer_b_value()))
++            };
++
++            // l'appelant peut aussi fournir un delta pour tenir compte d'autres effets
++            period = period.wrapping_add(delta_clocks as u32);
++
++            // le réarme
++            intf.set_timer(
++                tnum,
++                period
++                    .wrapping_mul(OpnRegisters::OPERATORS)
++                    .wrapping_mul(self.clock_prescale as u32) as i32,
++            );
++            self.timer_running[tnum as usize] = 1;
++        }
++        // si le timer n'est pas actif, s'assure qu'il n'est pas armé
++        else if enable == 0 {
++            intf.set_timer(tnum, -1);
++            self.timer_running[tnum as usize] = 0;
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::fm_tables::attenuation_to_volume;
++
++    #[derive(Default)]
++    struct Mock {
++        timers: Vec<(u32, i32)>,
++        irqs: Vec<bool>,
++    }
++
++    impl YmfmInterface for Mock {
++        fn sync_mode_write(&mut self, _data: u8) {}
++        fn sync_check_interrupts(&mut self) {}
++        fn set_timer(&mut self, tnum: u32, duration: i32) {
++            self.timers.push((tnum, duration));
++        }
++        fn update_irq(&mut self, asserted: bool) {
++            self.irqs.push(asserted);
++        }
++    }
++
++    fn engine() -> (FmEngine, Mock) {
++        let mut e = FmEngine::new();
++        let mut m = Mock::default();
++        e.reset(&mut m);
++        m.timers.clear();
++        m.irqs.clear();
++        (e, m)
++    }
++
++    #[test]
++    fn operators_are_assigned_to_channels() {
++        let e = FmEngine::new();
++        // canal 0 : opérateurs 0, 6, 3, 9 ; canal 5 : 14, 20, 17, 23
++        assert_eq!(e.debug_channel(0).debug_operator(0), Some(0));
++        assert_eq!(e.debug_channel(0).debug_operator(1), Some(6));
++        assert_eq!(e.debug_channel(0).debug_operator(2), Some(3));
++        assert_eq!(e.debug_channel(0).debug_operator(3), Some(9));
++        assert_eq!(e.debug_channel(5).debug_operator(0), Some(14));
++        assert_eq!(e.debug_channel(5).debug_operator(3), Some(23));
++        assert_eq!(
++            e.debug_operator(13).choffs(),
++            OpnRegisters::channel_offset(4)
++        );
++        assert_eq!(
++            e.debug_operator(13).opoffs(),
++            OpnRegisters::operator_offset(13)
++        );
++    }
++
++    #[test]
++    fn timer_a_load_sets_timer_with_source_duration() {
++        let (mut e, mut m) = engine();
++        e.write(0x24, 0x80, &mut m); // N = 0x80 << 2 | 0 = 512
++        e.write(0x25, 0x00, &mut m);
++        e.write(0x27, 0x05, &mut m); // charge A + active A
++                                     // période = 1024 - 512 = 512 ; durée = période * 24 opérateurs * prescale 6
++        assert_eq!(m.timers, vec![(1, -1), (0, 512 * 24 * 6)]);
++    }
++
++    #[test]
++    fn timer_expiry_sets_status_and_irq() {
++        let (mut e, mut m) = engine();
++        e.write(0x24, 0x80, &mut m);
++        e.write(0x27, 0x05, &mut m);
++        m.timers.clear();
++        e.engine_timer_expired(0, &mut m);
++        assert_eq!(e.status(), 1);
++        assert_eq!(m.irqs, vec![true]);
++        // le timer est réarmé
++        assert_eq!(m.timers, vec![(0, 512 * 24 * 6)]);
++        // reset du timer A : statut effacé, IRQ retombe
++        e.write(0x27, 0x15, &mut m);
++        assert_eq!(e.status(), 0);
++        assert_eq!(m.irqs, vec![true, false]);
++    }
++
++    #[test]
++    fn timer_b_uses_negative_adjustment() {
++        let (mut e, mut m) = engine();
++        for _ in 0..5 {
++            e.clock(0x3F);
++        }
++        e.write(0x26, 0x00, &mut m); // N = 0 -> période 16 * 256
++        e.write(0x27, 0x0A, &mut m); // charge B + active B
++        assert_eq!(m.timers[0], (1, (16 * 256 - 5) * 24 * 6));
++    }
++
++    #[test]
++    fn env_counter_follows_divider_of_three() {
++        let (mut e, _m) = engine();
++        let got: Vec<u32> = (0..4).map(|_| e.clock(0x3F)).collect();
++        // 1, 2, 3 -> 3 a ses 2 bits bas == 3 : +1 => 4, puis 5
++        assert_eq!(got, vec![1, 2, 4, 5]);
++    }
++
++    #[test]
++    fn key_on_produces_output() {
++        let (mut e, mut m) = engine();
++        // canal 0 : opérateurs de registres 0, 8, 4, 12 ; AR = 31 ; algorithme 7
++        for off in [0x00u16, 0x04, 0x08, 0x0C] {
++            e.write(0x50 + off, 0x1F, &mut m);
++        }
++        e.write(0xB0, 0x07, &mut m);
++        e.write(0x28, 0xF0, &mut m); // key on, 4 opérateurs, canal 0
++        e.clock(0x3F);
++        let mut out = Output::<2> { data: [0; 2] };
++        e.output(&mut out, 0, 32767, 0x3F);
++        let sin = e.regs().waveform()[0] as u32;
++        let v0 = attenuation_to_volume(sin & 0x7fff) as i32;
++        assert_ne!(v0, 0);
++        assert_eq!(out.data, [4 * v0, 4 * v0]);
++    }
++
++    #[test]
++    fn sample_rate_and_prescale() {
++        let mut e = FmEngine::new();
++        assert_eq!(e.clock_prescale(), 6);
++        assert_eq!(e.sample_rate(8_000_000), 8_000_000 / (6 * 24));
++        e.set_clock_prescale(3);
++        assert_eq!(e.clock_prescale(), 3);
++    }
++}
+diff --git a/crates/bd-ym2203/src/fm_operator.rs b/crates/bd-ym2203/src/fm_operator.rs
+new file mode 100644
+index 0000000..8746ea2
+--- /dev/null
++++ b/crates/bd-ym2203/src/fm_operator.rs
+@@ -0,0 +1,531 @@
++// license:BSD-3-Clause
++// copyright-holders:Aaron Giles
++//! Opérateur FM ("slot") : onde sinus modulée par une enveloppe.
++//! Porté de ref/ymfm/src/ymfm_fm.h (l.158-250) et ymfm_fm.ipp (l.369-792).
++//!
++//! PORT-NOTE : `m_regs` / `m_owner` deviennent un argument `regs: &OpnRegisters` passé aux méthodes
++//! qui en ont besoin. `save_restore` n'est pas porté (savestates : T604). `compute_noise_volume`
++//! est porté mais ne sert qu'aux puces à bruit (l'OPN renvoie `noise_state() == 0`).
++//! `EG_HAS_DEPRESS` et `EG_HAS_REVERB` valent false pour l'OPN : ces branches sont omises.
++
++use crate::common::{bitfield, EG_ATTACK, EG_DECAY, EG_RELEASE, EG_SUSTAIN};
++use crate::fm_tables::{attenuation_increment, attenuation_to_volume};
++use crate::opn_regs::{OpdataCache, OpnRegisters};
++
++/// Types de key on (ymfm `keyon_type`).
++pub const KEYON_NORMAL: u32 = 0;
++pub const KEYON_RHYTHM: u32 = 1;
++pub const KEYON_CSM: u32 = 2;
++
++/// Valeur "silencieuse" : permet d'éviter du travail inutile.
++pub const EG_QUIET: u32 = 0x380;
++
++#[derive(Clone, Debug)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct FmOperator {
++    choffs: u32,
++    opoffs: u32,
++    /// Phase courante (format 10.10).
++    phase: u32,
++    /// Atténuation d'enveloppe calculée (format 4.6).
++    env_attenuation: u16,
++    env_state: usize,
++    /// Non nul si la sortie doit être inversée (bit 0).
++    ssg_inverted: u8,
++    /// État de la touche (bit 0).
++    key_state: u8,
++    /// Key on live (bit 0 = direct, bit 1 = rythme, bit 2 = CSM).
++    keyon_live: u8,
++    cache: OpdataCache,
++}
++
++impl FmOperator {
++    /// Constructeur.
++    pub fn new(opoffs: u32) -> Self {
++        FmOperator {
++            choffs: 0,
++            opoffs,
++            phase: 0,
++            env_attenuation: 0x3ff,
++            env_state: EG_RELEASE,
++            ssg_inverted: 0,
++            key_state: 0,
++            keyon_live: 0,
++            cache: OpdataCache::default(),
++        }
++    }
++
++    /// Remet l'état de l'opérateur à zéro.
++    pub fn reset(&mut self) {
++        self.phase = 0;
++        self.env_attenuation = 0x3ff;
++        self.env_state = EG_RELEASE;
++        self.ssg_inverted = 0;
++        self.key_state = 0;
++        self.keyon_live = 0;
++    }
++
++    pub fn opoffs(&self) -> u32 {
++        self.opoffs
++    }
++
++    pub fn choffs(&self) -> u32 {
++        self.choffs
++    }
++
++    pub fn set_choffs(&mut self, choffs: u32) {
++        self.choffs = choffs;
++    }
++
++    // accesseurs de débogage
++    pub fn debug_eg_state(&self) -> usize {
++        self.env_state
++    }
++    pub fn debug_eg_attenuation(&self) -> u16 {
++        self.env_attenuation
++    }
++    pub fn debug_ssg_inverted(&self) -> u8 {
++        self.ssg_inverted
++    }
++    pub fn debug_cache(&mut self) -> &mut OpdataCache {
++        &mut self.cache
++    }
++
++    /// Force l'état de l'enveloppe (tests des canaux).
++    #[cfg(test)]
++    pub(crate) fn test_set_envelope(&mut self, attenuation: u16, state: usize) {
++        self.env_attenuation = attenuation;
++        self.env_state = state;
++    }
++
++    /// Prépare avant l'horloge ; true tant que l'opérateur est actif.
++    pub fn prepare(&mut self, regs: &OpnRegisters) -> bool {
++        // met les données en cache
++        regs.cache_operator_data(self.choffs, self.opoffs, &mut self.cache);
++
++        // cadence l'état de la touche
++        self.clock_keystate(u32::from(self.keyon_live != 0), regs);
++        self.keyon_live &= !(1u8 << KEYON_CSM);
++
++        // actif jusqu'à ce qu'on soit silencieux après le release
++        self.env_state != EG_RELEASE || (self.env_attenuation as u32) < EG_QUIET
++    }
++
++    /// Fonction d'horloge principale.
++    pub fn clock(&mut self, env_counter: u32, lfo_raw_pm: i32, regs: &OpnRegisters) {
++        // cadence l'état SSG-EG (OPN/OPNA)
++        if regs.op_ssg_eg_enable(self.opoffs) != 0 {
++            self.clock_ssg_eg_state(regs);
++        } else {
++            self.ssg_inverted = 0;
++        }
++
++        // cadence l'enveloppe sur un cycle d'enveloppe ; env_counter est une valeur x.2
++        if bitfield(env_counter, 0, 2) == 0 {
++            self.clock_envelope(env_counter >> 2, regs);
++        }
++
++        // cadence la phase
++        self.clock_phase(lfo_raw_pm, regs);
++    }
++
++    /// Phase courante (10 bits de poids faible = période complète du sinus).
++    pub fn phase(&self) -> u32 {
++        self.phase >> 10
++    }
++
++    /// Volume signé 14 bits pour une phase (modulation incluse) et un offset AM.
++    pub fn compute_volume(&self, phase: u32, am_offset: u32, regs: &OpnRegisters) -> i32 {
++        // sortie rapide si l'enveloppe est effectivement coupée
++        if self.env_attenuation as u32 > EG_QUIET {
++            return 0;
++        }
++
++        // valeur absolue du sinus, en atténuation 4.8
++        let sin_attenuation =
++            regs.waveform()[(phase as usize) & (crate::opn_regs::WAVEFORM_LENGTH - 1)] as u32;
++
++        // atténuation de l'enveloppe 4.6 décalée en 4.8
++        let env_attenuation = self.envelope_attenuation(am_offset, regs) << 2;
++
++        // valeur 5.8 -> volume linéaire 13 bits
++        let result =
++            attenuation_to_volume((sin_attenuation & 0x7fff).wrapping_add(env_attenuation)) as i32;
++
++        // négatif dans la partie négative du sinus
++        if bitfield(sin_attenuation, 15, 1) != 0 {
++            -result
++        } else {
++            result
++        }
++    }
++
++    /// Volume bruit signé 14 bits (canal bruit OPM ; sans effet sur OPN).
++    pub fn compute_noise_volume(&self, am_offset: u32, regs: &OpnRegisters) -> i32 {
++        let result = ((self.envelope_attenuation(am_offset, regs) ^ 0x3ff) << 1) as i32;
++        if bitfield(regs.noise_state(), 0, 1) != 0 {
++            -result
++        } else {
++            result
++        }
++    }
++
++    /// Signale un événement key on/off.
++    pub fn keyonoff(&mut self, on: u32, keyon_type: u32) {
++        self.keyon_live = ((self.keyon_live as u32 & !(1u32 << keyon_type))
++            | (bitfield(on, 0, 1) << keyon_type)) as u8;
++    }
++
++    /// Démarre l'attaque (key on, ou fin de cycle SSG-EG).
++    fn start_attack(&mut self, is_restart: bool, regs: &OpnRegisters) {
++        // rien à faire si déjà en attaque
++        if self.env_state == EG_ATTACK {
++            return;
++        }
++        self.env_state = EG_ATTACK;
++
++        // en général non inversé au départ, sauf SSG-EG avec un mode inversé ;
++        // sur un restart on n'y touche pas (géré par clock_ssg_eg_state)
++        if !is_restart {
++            self.ssg_inverted = (regs.op_ssg_eg_enable(self.opoffs)
++                & bitfield(regs.op_ssg_eg_mode(self.opoffs), 2, 1))
++                as u8;
++        }
++
++        // phase remise à 0 sur un key on (pas sur un restart SSG-EG)
++        if !is_restart {
++            self.phase = 0;
++        }
++
++        // taux d'attaque >= 62 : atténuation immédiatement au maximum
++        if self.cache.eg_rate[EG_ATTACK] >= 62 {
++            self.env_attenuation = 0;
++        }
++    }
++
++    /// Démarre le release (key off).
++    fn start_release(&mut self) {
++        // rien à faire si déjà en release
++        if self.env_state >= EG_RELEASE {
++            return;
++        }
++        self.env_state = EG_RELEASE;
++
++        // atténuation inversée par SSG-EG : on fige l'atténuation inversée comme point de départ
++        if self.ssg_inverted != 0 {
++            self.env_attenuation =
++                ((0x200u32.wrapping_sub(self.env_attenuation as u32)) & 0x3ff) as u16;
++            self.ssg_inverted = 0;
++        }
++    }
++
++    /// Aligne l'état de la touche sur l'état entrant.
++    fn clock_keystate(&mut self, keystate: u32, regs: &OpnRegisters) {
++        debug_assert!(keystate == 0 || keystate == 1);
++
++        // la touche a-t-elle changé ?
++        if (keystate ^ self.key_state as u32) != 0 {
++            self.key_state = keystate as u8;
++
++            if keystate != 0 {
++                // key on : démarre l'attaque
++                self.start_attack(false, regs);
++            } else {
++                // key off : démarre le release
++                self.start_release();
++            }
++        }
++    }
++
++    /// Cadence l'état SSG-EG ; à n'appeler que si SSG-EG est activé.
++    fn clock_ssg_eg_state(&mut self, regs: &OpnRegisters) {
++        // le travail n'a lieu qu'une fois l'atténuation passée au-dessus de 0x200
++        if bitfield(self.env_attenuation as u32, 9, 1) == 0 {
++            return;
++        }
++
++        // 8 modes SSG-EG :
++        //    000: répète normalement
++        //    001: une fois, reste bas
++        //    010: répète en alternant inversé/non inversé
++        //    011: une fois, reste haut
++        //    100: répète normalement, inversé
++        //    101: une fois inversé, reste bas
++        //    110: répète inversé en alternant
++        //    111: une fois inversé, reste haut
++        let mode = regs.op_ssg_eg_mode(self.opoffs);
++
++        if bitfield(mode, 0, 1) != 0 {
++            // modes "hold" (1/3/5/7) : drapeau inversé = état final (0 pour 1/7, 1 pour 3/5)
++            self.ssg_inverted = (bitfield(mode, 2, 1) ^ bitfield(mode, 1, 1)) as u8;
++
++            // en hold, force l'atténuation attendue une fois passée la phase d'attaque
++            if self.env_state != EG_ATTACK {
++                self.env_attenuation = if self.ssg_inverted != 0 { 0x200 } else { 0x3ff };
++            }
++        } else {
++            // modes continus (0/2/4/6) : bascule l'inversion en mode alterné (même en attaque)
++            self.ssg_inverted ^= bitfield(mode, 1, 1) as u8;
++
++            // relance l'attaque en decay/sustain
++            if self.env_state == EG_DECAY || self.env_state == EG_SUSTAIN {
++                self.start_attack(true, regs);
++            }
++
++            // la phase est remise à 0 dans les modes 0/4
++            if bitfield(mode, 1, 1) == 0 {
++                self.phase = 0;
++            }
++        }
++
++        // dans tous les modes, une fois en release l'atténuation est forcée au maximum
++        if self.env_state == EG_RELEASE {
++            self.env_attenuation = 0x3ff;
++        }
++    }
++
++    /// Cadence l'enveloppe selon le compteur donné.
++    fn clock_envelope(&mut self, env_counter: u32, regs: &OpnRegisters) {
++        // transitions attaque -> decay
++        if self.env_state == EG_ATTACK && self.env_attenuation == 0 {
++            self.env_state = EG_DECAY;
++        }
++
++        // transitions decay -> sustain, immédiatement après la précédente (niveau de sustain à 0)
++        if self.env_state == EG_DECAY && self.env_attenuation as u32 >= self.cache.eg_sustain {
++            self.env_state = EG_SUSTAIN;
++        }
++
++        // taux 6 bits depuis le cache
++        let rate = self.cache.eg_rate[self.env_state] as u32;
++
++        // décalage de taux : rend env_counter en virgule fixe 5.11
++        let rate_shift = rate >> 2;
++        let env_counter = env_counter.wrapping_shl(rate_shift);
++
++        // partie fractionnaire non nulle : ce n'est pas le moment de cadencer
++        if bitfield(env_counter, 0, 11) != 0 {
++            return;
++        }
++
++        // incrément selon la partie entière de env_counter
++        let relevant_bits = bitfield(
++            env_counter,
++            if rate_shift <= 11 {
++                11
++            } else {
++                rate_shift as i32
++            },
++            3,
++        );
++        let increment = attenuation_increment(rate, relevant_bits);
++
++        // l'attaque est la seule qui augmente (l'atténuation décroît)
++        if self.env_state == EG_ATTACK {
++            // taux 62/63 : pas d'incrément s'ils sont changés après le key on initial
++            if rate < 62 {
++                let att = self.env_attenuation as u32;
++                // PORT-NOTE : ~m_env_attenuation est un int 32 bits ; produit modulo 2^32 puis >> 4 non signé,
++                // le résultat est ajouté à un uint16 (troncature).
++                let delta = (!att).wrapping_mul(increment) >> 4;
++                self.env_attenuation = self.env_attenuation.wrapping_add(delta as u16);
++            }
++        } else {
++            // sans SSG-EG : applique simplement l'incrément
++            if regs.op_ssg_eg_enable(self.opoffs) == 0 {
++                self.env_attenuation = self.env_attenuation.wrapping_add(increment as u16);
++            } else if self.env_attenuation < 0x200 {
++                // SSG-EG : seulement sous le point milieu, et à 4x
++                self.env_attenuation = self.env_attenuation.wrapping_add((4 * increment) as u16);
++            }
++
++            // borne l'atténuation finale
++            if self.env_attenuation >= 0x400 {
++                self.env_attenuation = 0x3ff;
++            }
++        }
++    }
++
++    /// Cadence la phase 10.10 (logique OPN vérifiée contre le générateur de phase Nuked).
++    fn clock_phase(&mut self, lfo_raw_pm: i32, regs: &OpnRegisters) {
++        // lit le cache, ou recalcule si la PM est active
++        let mut phase_step = self.cache.phase_step;
++        if phase_step == OpdataCache::PHASE_STEP_DYNAMIC {
++            phase_step = regs.compute_phase_step(self.choffs, self.opoffs, &self.cache, lfo_raw_pm);
++        }
++
++        // applique le pas à la phase courante
++        self.phase = self.phase.wrapping_add(phase_step);
++    }
++
++    /// Atténuation effective de l'enveloppe.
++    fn envelope_attenuation(&self, am_offset: u32, regs: &OpnRegisters) -> u32 {
++        let mut result = (self.env_attenuation as u32) >> self.cache.eg_shift;
++
++        // inverse si nécessaire à cause de SSG-EG
++        if self.ssg_inverted != 0 {
++            result = (0x200u32.wrapping_sub(result)) & 0x3ff;
++        }
++
++        // ajoute la modulation LFO AM
++        if regs.op_lfo_am_enable(self.opoffs) != 0 {
++            result = result.wrapping_add(am_offset);
++        }
++
++        // ajoute total level et KSL du cache
++        result = result.wrapping_add(self.cache.total_level);
++
++        // borne au maximum
++        result.min(0x3ff)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::fm_tables::abs_sin_attenuation;
++
++    fn setup() -> (OpnRegisters, FmOperator) {
++        let mut regs = OpnRegisters::new();
++        regs.reset();
++        (regs, FmOperator::new(0))
++    }
++
++    fn w(regs: &mut OpnRegisters, index: u16, data: u8) {
++        let (mut ch, mut mask) = (0, 0);
++        regs.write(index, data, &mut ch, &mut mask);
++    }
++
++    #[test]
++    fn reset_state() {
++        let (_, mut op) = setup();
++        op.phase = 5;
++        op.env_attenuation = 1;
++        op.reset();
++        assert_eq!(op.debug_eg_state(), EG_RELEASE);
++        assert_eq!(op.debug_eg_attenuation(), 0x3ff);
++        assert_eq!(op.phase(), 0);
++    }
++
++    #[test]
++    fn instant_attack_with_ar_31() {
++        let (mut regs, mut op) = setup();
++        w(&mut regs, 0x50, 0x1F); // AR = 31, KSR 0
++        op.keyonoff(1, KEYON_NORMAL);
++        assert!(op.prepare(&regs));
++        assert_eq!(op.debug_eg_state(), EG_ATTACK);
++        assert_eq!(op.debug_eg_attenuation(), 0);
++        op.clock(0, 0, &regs);
++        assert_eq!(op.debug_eg_attenuation(), 0);
++        // attaque -> decay -> (SL = 0) sustain dès le premier cycle d'enveloppe
++        assert_ne!(op.debug_eg_state(), EG_ATTACK);
++    }
++
++    #[test]
++    fn key_off_goes_to_release_and_attenuation_grows() {
++        let (mut regs, mut op) = setup();
++        w(&mut regs, 0x50, 0x1F);
++        w(&mut regs, 0x80, 0x08); // RR = 8
++        op.keyonoff(1, KEYON_NORMAL);
++        op.prepare(&regs);
++        op.clock(0, 0, &regs);
++        op.keyonoff(0, KEYON_NORMAL);
++        op.prepare(&regs);
++        assert_eq!(op.debug_eg_state(), EG_RELEASE);
++        let start = op.debug_eg_attenuation();
++        for k in 1..=4096u32 {
++            op.clock(k << 2, 0, &regs);
++        }
++        assert!(op.debug_eg_attenuation() > start);
++        assert!(op.debug_eg_attenuation() <= 0x3ff);
++    }
++
++    #[test]
++    fn compute_volume_matches_tables() {
++        let (regs, mut op) = setup();
++        op.env_attenuation = 0;
++        op.env_state = EG_SUSTAIN;
++        let expected = attenuation_to_volume(abs_sin_attenuation(0x100)) as i32;
++        assert_eq!(op.compute_volume(0x100, 0, &regs), expected);
++        // seconde moitié de la période : signe négatif
++        let expected = attenuation_to_volume(abs_sin_attenuation(0x300)) as i32;
++        assert_eq!(op.compute_volume(0x300, 0, &regs), -expected);
++        // enveloppe coupée : 0
++        op.env_attenuation = 0x381;
++        assert_eq!(op.compute_volume(0x100, 0, &regs), 0);
++    }
++
++    #[test]
++    fn ssg_eg_mode_8_repeats_with_attack_restart() {
++        let (mut regs, mut op) = setup();
++        w(&mut regs, 0x90, 0x08); // SSG-EG activé, mode 0 (répète normalement)
++        w(&mut regs, 0x50, 0x10);
++        op.keyonoff(1, KEYON_NORMAL);
++        op.prepare(&regs);
++        assert_eq!(op.debug_eg_state(), EG_ATTACK);
++        // atténuation sous 0x200 : rien ne se passe
++        op.env_state = EG_DECAY;
++        op.env_attenuation = 0x1ff;
++        op.phase = 0x1234 << 10;
++        op.clock_ssg_eg_state(&regs);
++        assert_eq!(op.debug_eg_state(), EG_DECAY);
++        // au-dessus de 0x200 : relance l'attaque, phase remise à 0
++        op.env_attenuation = 0x200;
++        op.clock_ssg_eg_state(&regs);
++        assert_eq!(op.debug_eg_state(), EG_ATTACK);
++        assert_eq!(op.phase, 0);
++        assert_eq!(op.debug_ssg_inverted(), 0);
++    }
++
++    #[test]
++    fn ssg_eg_alternating_and_hold_modes() {
++        let (mut regs, mut op) = setup();
++        // mode 2 (alterné) : inversion basculée, phase conservée
++        w(&mut regs, 0x90, 0x0A);
++        op.env_state = EG_SUSTAIN;
++        op.env_attenuation = 0x300;
++        op.phase = 7 << 10;
++        op.clock_ssg_eg_state(&regs);
++        assert_eq!(op.debug_ssg_inverted(), 1);
++        assert_eq!(op.debug_eg_state(), EG_ATTACK);
++        assert_eq!(op.phase, 7 << 10);
++        // mode 3 (une fois, reste haut) : inversé, atténuation 0x200
++        w(&mut regs, 0x90, 0x0B);
++        op.env_state = EG_SUSTAIN;
++        op.env_attenuation = 0x300;
++        op.clock_ssg_eg_state(&regs);
++        assert_eq!(op.debug_ssg_inverted(), 1);
++        assert_eq!(op.debug_eg_attenuation(), 0x200);
++        // mode 1 (une fois, reste bas) : non inversé, atténuation 0x3ff
++        w(&mut regs, 0x90, 0x09);
++        op.env_state = EG_SUSTAIN;
++        op.env_attenuation = 0x300;
++        op.clock_ssg_eg_state(&regs);
++        assert_eq!(op.debug_ssg_inverted(), 0);
++        assert_eq!(op.debug_eg_attenuation(), 0x3ff);
++    }
++
++    #[test]
++    fn start_release_snaps_inverted_attenuation() {
++        let (_, mut op) = setup();
++        op.env_state = EG_SUSTAIN;
++        op.ssg_inverted = 1;
++        op.env_attenuation = 0x100;
++        op.start_release();
++        assert_eq!(op.debug_eg_state(), EG_RELEASE);
++        assert_eq!(op.debug_eg_attenuation(), 0x100);
++        assert_eq!(op.debug_ssg_inverted(), 0);
++    }
++
++    #[test]
++    fn phase_advances_by_cached_step() {
++        let (mut regs, mut op) = setup();
++        w(&mut regs, 0xA4, 0x22);
++        w(&mut regs, 0xA0, 0x34);
++        w(&mut regs, 0x30, 0x01);
++        op.prepare(&regs);
++        let step = op.debug_cache().phase_step;
++        op.clock(0, 0, &regs);
++        assert_eq!(op.phase, step);
++    }
++}
+diff --git a/crates/bd-ym2203/src/fm_tables.rs b/crates/bd-ym2203/src/fm_tables.rs
+new file mode 100644
+index 0000000..2f3ee7c
+--- /dev/null
++++ b/crates/bd-ym2203/src/fm_tables.rs
+@@ -0,0 +1,236 @@
++// GENERATED by tools/gen_fm_tables.py — NE PAS ÉDITER. Source : ref/ymfm/src/ymfm_fm.ipp lignes 38-368.
++// license:BSD-3-Clause
++// copyright-holders:Aaron Giles
++//! Tables et fonctions FM de ymfm (port 1:1, OPN uniquement : `opm_key_code_to_phase_step` est propre
++//! à OPM/OPZ et n'est pas portée). Arithmétique modulo 2^32 comme le C++.
++
++use crate::common::bitfield;
++
++/// 4.8 logarithmique pour 1/4 de phase (format interne de l'OPN).
++const S_SIN_TABLE: [u16; 256] = [
++    0x859, 0x6c3, 0x607, 0x58b, 0x52e, 0x4e4, 0x4a6, 0x471, 0x443, 0x41a, 0x3f5, 0x3d3, 0x3b5, 0x398, 0x37e, 0x365,
++    0x34e, 0x339, 0x324, 0x311, 0x2ff, 0x2ed, 0x2dc, 0x2cd, 0x2bd, 0x2af, 0x2a0, 0x293, 0x286, 0x279, 0x26d, 0x261,
++    0x256, 0x24b, 0x240, 0x236, 0x22c, 0x222, 0x218, 0x20f, 0x206, 0x1fd, 0x1f5, 0x1ec, 0x1e4, 0x1dc, 0x1d4, 0x1cd,
++    0x1c5, 0x1be, 0x1b7, 0x1b0, 0x1a9, 0x1a2, 0x19b, 0x195, 0x18f, 0x188, 0x182, 0x17c, 0x177, 0x171, 0x16b, 0x166,
++    0x160, 0x15b, 0x155, 0x150, 0x14b, 0x146, 0x141, 0x13c, 0x137, 0x133, 0x12e, 0x129, 0x125, 0x121, 0x11c, 0x118,
++    0x114, 0x10f, 0x10b, 0x107, 0x103, 0x0ff, 0x0fb, 0x0f8, 0x0f4, 0x0f0, 0x0ec, 0x0e9, 0x0e5, 0x0e2, 0x0de, 0x0db,
++    0x0d7, 0x0d4, 0x0d1, 0x0cd, 0x0ca, 0x0c7, 0x0c4, 0x0c1, 0x0be, 0x0bb, 0x0b8, 0x0b5, 0x0b2, 0x0af, 0x0ac, 0x0a9,
++    0x0a7, 0x0a4, 0x0a1, 0x09f, 0x09c, 0x099, 0x097, 0x094, 0x092, 0x08f, 0x08d, 0x08a, 0x088, 0x086, 0x083, 0x081,
++    0x07f, 0x07d, 0x07a, 0x078, 0x076, 0x074, 0x072, 0x070, 0x06e, 0x06c, 0x06a, 0x068, 0x066, 0x064, 0x062, 0x060,
++    0x05e, 0x05c, 0x05b, 0x059, 0x057, 0x055, 0x053, 0x052, 0x050, 0x04e, 0x04d, 0x04b, 0x04a, 0x048, 0x046, 0x045,
++    0x043, 0x042, 0x040, 0x03f, 0x03e, 0x03c, 0x03b, 0x039, 0x038, 0x037, 0x035, 0x034, 0x033, 0x031, 0x030, 0x02f,
++    0x02e, 0x02d, 0x02b, 0x02a, 0x029, 0x028, 0x027, 0x026, 0x025, 0x024, 0x023, 0x022, 0x021, 0x020, 0x01f, 0x01e,
++    0x01d, 0x01c, 0x01b, 0x01a, 0x019, 0x018, 0x017, 0x017, 0x016, 0x015, 0x014, 0x014, 0x013, 0x012, 0x011, 0x011,
++    0x010, 0x00f, 0x00f, 0x00e, 0x00d, 0x00d, 0x00c, 0x00c, 0x00b, 0x00a, 0x00a, 0x009, 0x009, 0x008, 0x008, 0x007,
++    0x007, 0x007, 0x006, 0x006, 0x005, 0x005, 0x005, 0x004, 0x004, 0x004, 0x003, 0x003, 0x003, 0x002, 0x002, 0x002,
++    0x002, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
++];
++
++/// Mantisses 10 bits avec bit implicite 0x400 déjà incorporé et décalées de 2.
++const S_POWER_TABLE: [u16; 256] = [
++    0x1fe8, 0x1fd4, 0x1fbc, 0x1fa8, 0x1f90, 0x1f7c, 0x1f68, 0x1f50,
++    0x1f3c, 0x1f24, 0x1f10, 0x1efc, 0x1ee4, 0x1ed0, 0x1eb8, 0x1ea4,
++    0x1e90, 0x1e7c, 0x1e64, 0x1e50, 0x1e3c, 0x1e28, 0x1e10, 0x1dfc,
++    0x1de8, 0x1dd4, 0x1dc0, 0x1da8, 0x1d94, 0x1d80, 0x1d6c, 0x1d58,
++    0x1d44, 0x1d30, 0x1d1c, 0x1d08, 0x1cf4, 0x1ce0, 0x1ccc, 0x1cb8,
++    0x1ca4, 0x1c90, 0x1c7c, 0x1c68, 0x1c54, 0x1c40, 0x1c2c, 0x1c18,
++    0x1c08, 0x1bf4, 0x1be0, 0x1bcc, 0x1bb8, 0x1ba4, 0x1b94, 0x1b80,
++    0x1b6c, 0x1b58, 0x1b48, 0x1b34, 0x1b20, 0x1b10, 0x1afc, 0x1ae8,
++    0x1ad4, 0x1ac4, 0x1ab0, 0x1aa0, 0x1a8c, 0x1a78, 0x1a68, 0x1a54,
++    0x1a44, 0x1a30, 0x1a20, 0x1a0c, 0x19fc, 0x19e8, 0x19d8, 0x19c4,
++    0x19b4, 0x19a0, 0x1990, 0x197c, 0x196c, 0x195c, 0x1948, 0x1938,
++    0x1924, 0x1914, 0x1904, 0x18f0, 0x18e0, 0x18d0, 0x18c0, 0x18ac,
++    0x189c, 0x188c, 0x1878, 0x1868, 0x1858, 0x1848, 0x1838, 0x1824,
++    0x1814, 0x1804, 0x17f4, 0x17e4, 0x17d4, 0x17c0, 0x17b0, 0x17a0,
++    0x1790, 0x1780, 0x1770, 0x1760, 0x1750, 0x1740, 0x1730, 0x1720,
++    0x1710, 0x1700, 0x16f0, 0x16e0, 0x16d0, 0x16c0, 0x16b0, 0x16a0,
++    0x1690, 0x1680, 0x1670, 0x1664, 0x1654, 0x1644, 0x1634, 0x1624,
++    0x1614, 0x1604, 0x15f8, 0x15e8, 0x15d8, 0x15c8, 0x15bc, 0x15ac,
++    0x159c, 0x158c, 0x1580, 0x1570, 0x1560, 0x1550, 0x1544, 0x1534,
++    0x1524, 0x1518, 0x1508, 0x14f8, 0x14ec, 0x14dc, 0x14d0, 0x14c0,
++    0x14b0, 0x14a4, 0x1494, 0x1488, 0x1478, 0x146c, 0x145c, 0x1450,
++    0x1440, 0x1430, 0x1424, 0x1418, 0x1408, 0x13fc, 0x13ec, 0x13e0,
++    0x13d0, 0x13c4, 0x13b4, 0x13a8, 0x139c, 0x138c, 0x1380, 0x1370,
++    0x1364, 0x1358, 0x1348, 0x133c, 0x1330, 0x1320, 0x1314, 0x1308,
++    0x12f8, 0x12ec, 0x12e0, 0x12d4, 0x12c4, 0x12b8, 0x12ac, 0x12a0,
++    0x1290, 0x1284, 0x1278, 0x126c, 0x1260, 0x1250, 0x1244, 0x1238,
++    0x122c, 0x1220, 0x1214, 0x1208, 0x11f8, 0x11ec, 0x11e0, 0x11d4,
++    0x11c8, 0x11bc, 0x11b0, 0x11a4, 0x1198, 0x118c, 0x1180, 0x1174,
++    0x1168, 0x115c, 0x1150, 0x1144, 0x1138, 0x112c, 0x1120, 0x1114,
++    0x1108, 0x10fc, 0x10f0, 0x10e4, 0x10d8, 0x10cc, 0x10c0, 0x10b4,
++    0x10a8, 0x10a0, 0x1094, 0x1088, 0x107c, 0x1070, 0x1064, 0x1058,
++    0x1050, 0x1044, 0x1038, 0x102c, 0x1020, 0x1018, 0x100c, 0x1000,
++];
++
++const S_INCREMENT_TABLE: [u32; 64] = [
++    0x00000000, 0x00000000, 0x10101010, 0x10101010,
++    0x10101010, 0x10101010, 0x11101110, 0x11101110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x10101010, 0x10111010, 0x11101110, 0x11111110,
++    0x11111111, 0x21112111, 0x21212121, 0x22212221,
++    0x22222222, 0x42224222, 0x42424242, 0x44424442,
++    0x44444444, 0x84448444, 0x84848484, 0x88848884,
++    0x88888888, 0x88888888, 0x88888888, 0x88888888,
++];
++
++const S_DETUNE_ADJUSTMENT: [[u8; 4]; 32] = [
++    [0, 0, 1, 2],
++    [0, 0, 1, 2],
++    [0, 0, 1, 2],
++    [0, 0, 1, 2],
++    [0, 1, 2, 2],
++    [0, 1, 2, 3],
++    [0, 1, 2, 3],
++    [0, 1, 2, 3],
++    [0, 1, 2, 4],
++    [0, 1, 3, 4],
++    [0, 1, 3, 4],
++    [0, 1, 3, 5],
++    [0, 2, 4, 5],
++    [0, 2, 4, 6],
++    [0, 2, 4, 6],
++    [0, 2, 5, 7],
++    [0, 2, 5, 8],
++    [0, 3, 6, 8],
++    [0, 3, 6, 9],
++    [0, 3, 7, 10],
++    [0, 4, 8, 11],
++    [0, 4, 8, 12],
++    [0, 4, 9, 13],
++    [0, 5, 10, 14],
++    [0, 5, 11, 16],
++    [0, 6, 12, 17],
++    [0, 6, 13, 19],
++    [0, 7, 14, 20],
++    [0, 8, 16, 22],
++    [0, 8, 16, 22],
++    [0, 8, 16, 22],
++    [0, 8, 16, 22],
++];
++
++const S_LFO_PM_SHIFTS: [[u8; 8]; 8] = [
++    [0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77],
++    [0x77, 0x77, 0x77, 0x77, 0x72, 0x72, 0x72, 0x72],
++    [0x77, 0x77, 0x77, 0x72, 0x72, 0x72, 0x17, 0x17],
++    [0x77, 0x77, 0x72, 0x72, 0x17, 0x17, 0x12, 0x12],
++    [0x77, 0x77, 0x72, 0x17, 0x17, 0x17, 0x12, 0x07],
++    [0x77, 0x77, 0x17, 0x12, 0x07, 0x07, 0x02, 0x01],
++    [0x77, 0x77, 0x17, 0x12, 0x07, 0x07, 0x02, 0x01],
++    [0x77, 0x77, 0x17, 0x12, 0x07, 0x07, 0x02, 0x01],
++];
++
++/// abs_sin_attenuation : |sin(phase 10 bits)| en atténuation 4.8.
++pub fn abs_sin_attenuation(input: u32) -> u32 {
++    let mut input = input;
++    // si le bit 8 est positionné : seconde moitié, image miroir
++    if bitfield(input, 8, 1) != 0 {
++        input = !input;
++    }
++    S_SIN_TABLE[(input & 0xff) as usize] as u32
++}
++
++/// attenuation_to_volume : atténuation 5.8 -> volume linéaire 13 bits.
++pub fn attenuation_to_volume(input: u32) -> u32 {
++    // PORT-NOTE : le décalage C++ est indéfini à partir de 32 ; ici il donne 0.
++    (S_POWER_TABLE[(input & 0xff) as usize] as u32)
++        .checked_shr(input >> 8)
++        .unwrap_or(0)
++}
++
++/// attenuation_increment : incrément 4 bits pour un taux ADSR 6 bits et un index de pas 3 bits.
++pub fn attenuation_increment(rate: u32, index: u32) -> u32 {
++    bitfield(S_INCREMENT_TABLE[rate as usize], 4 * index as i32, 4)
++}
++
++/// detune_adjustment : déplacement de phase signé (détune 3 bits, key code 5 bits).
++pub fn detune_adjustment(detune: u32, keycode: u32) -> i32 {
++    let result = S_DETUNE_ADJUSTMENT[keycode as usize][(detune & 3) as usize] as i32;
++    if bitfield(detune, 2, 1) != 0 {
++        -result
++    } else {
++        result
++    }
++}
++
++/// opn_lfo_pm_phase_adjustment : ajustement de fréquence PM (7 bits de poids fort de fnum,
++/// sensibilité PM 3 bits, valeur PM brute signée 5 bits).
++pub fn opn_lfo_pm_phase_adjustment(fnum_bits: u32, pm_sensitivity: u32, lfo_raw_pm: i32) -> i32 {
++    let abs_pm = lfo_raw_pm.wrapping_abs();
++    let shifts = S_LFO_PM_SHIFTS[pm_sensitivity as usize][bitfield(abs_pm as u32, 0, 3) as usize] as u32;
++    let mut adjust = ((fnum_bits >> bitfield(shifts, 0, 4)) + (fnum_bits >> bitfield(shifts, 4, 4))) as i32;
++    if pm_sensitivity > 5 {
++        adjust <<= pm_sensitivity - 5;
++    }
++    adjust >>= 2;
++    // tous les 16 cycles le signe s'inverse
++    if lfo_raw_pm < 0 {
++        -adjust
++    } else {
++        adjust
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn sin_attenuation() {
++        assert_eq!(abs_sin_attenuation(0), 0x859);
++        assert_eq!(abs_sin_attenuation(0x100), 0);
++        assert_eq!(abs_sin_attenuation(0xFF), 0);
++        assert_eq!(abs_sin_attenuation(1), 0x6c3);
++        // miroir : 0x1FF -> !0x1FF & 0xFF = 0 -> 0x859
++        assert_eq!(abs_sin_attenuation(0x1FF), 0x859);
++    }
++
++    #[test]
++    fn power_to_volume() {
++        assert_eq!(attenuation_to_volume(0), 0x1FE8);
++        assert_eq!(attenuation_to_volume(0xFF), 0x1000);
++        assert_eq!(attenuation_to_volume(0x3FF), 0x200);
++        assert_eq!(attenuation_to_volume(0x1FFF), 0);
++        assert_eq!(attenuation_to_volume(0x2000), 0);
++    }
++
++    #[test]
++    fn increments() {
++        for i in 0..8 {
++            assert_eq!(attenuation_increment(0, i), 0);
++            assert_eq!(attenuation_increment(63, i), 8);
++        }
++        assert_eq!(attenuation_increment(2, 0), 0);
++        assert_eq!(attenuation_increment(2, 1), 1);
++        assert_eq!(attenuation_increment(52, 0), 2);
++        assert_eq!(attenuation_increment(53, 3), 4);
++    }
++
++    #[test]
++    fn detune() {
++        for k in 0..32 {
++            assert_eq!(detune_adjustment(0, k), 0);
++            assert_eq!(detune_adjustment(4, k), 0);
++        }
++        assert_eq!(detune_adjustment(3, 0), 2);
++        assert_eq!(detune_adjustment(7, 0), -2);
++        assert_eq!(detune_adjustment(1, 31), 8);
++        assert_eq!(detune_adjustment(5, 31), -8);
++        assert_eq!(detune_adjustment(3, 28), 22);
++    }
++
++    #[test]
++    fn lfo_pm() {
++        assert_eq!(opn_lfo_pm_phase_adjustment(0x7F, 0, 7), 0);
++        assert_eq!(opn_lfo_pm_phase_adjustment(0x40, 5, 7), 24);
++        assert_eq!(opn_lfo_pm_phase_adjustment(0x40, 5, -7), -24);
++        assert_eq!(opn_lfo_pm_phase_adjustment(0x40, 7, 7), 96);
++    }
++}
+diff --git a/crates/bd-ym2203/src/lib.rs b/crates/bd-ym2203/src/lib.rs
+index 37badac..de2ea5b 100644
+--- a/crates/bd-ym2203/src/lib.rs
++++ b/crates/bd-ym2203/src/lib.rs
+@@ -1,2 +1,15 @@
+-//! bd-ym2203 : YM2203 OPN (ymfm via Puce16_NeoGeo). spec: docs/spec/12-ym-reuse.md. Cartes T401-T403.
++//! bd-ym2203 — YM2203 (OPN), port of ymfm (BSD-3, Aaron Giles) taken from Puce16_NeoGeo. spec: docs/spec/12-ym-reuse.md.
+ #![forbid(unsafe_code)]
++
++pub mod common;
++pub mod fm_channel;
++pub mod fm_engine;
++pub mod fm_operator;
++#[rustfmt::skip]
++pub mod fm_tables;
++pub mod opn_regs;
++pub mod resampler;
++pub mod ssg;
++
++#[cfg(feature = "serde")]
++pub(crate) mod serde_arr;
+diff --git a/crates/bd-ym2203/src/opn_regs.rs b/crates/bd-ym2203/src/opn_regs.rs
+new file mode 100644
+index 0000000..9f523e4
+--- /dev/null
++++ b/crates/bd-ym2203/src/opn_regs.rs
+@@ -0,0 +1,648 @@
++// license:BSD-3-Clause
++// copyright-holders:Aaron Giles
++//! Registres FM OPN : `opn_registers_base<true>` (OPNA, utilisé par le YM2610) de ymfm.
++//! Sources : ref/ymfm/src/ymfm_fm.h l.63-160, ymfm_opn.h l.48-330, ymfm_opn.cpp l.42-440.
++//!
++//! PORT-NOTE : un seul type concret (IsOpnA = true). `log_keyon` et `save_restore` ne sont pas portés
++//! (les savestates sont gérés par T604). `opdata_cache::waveform` (pointeur vers la table de sinus) est
++//! remplacé par l'accesseur `OpnRegisters::waveform()`.
++
++use crate::common::{bit, bitfield, EG_ATTACK, EG_DECAY, EG_RELEASE, EG_STATES, EG_SUSTAIN};
++use crate::fm_tables::{abs_sin_attenuation, detune_adjustment, opn_lfo_pm_phase_adjustment};
++
++/// Données calculées une fois au début de l'horloge et constantes pendant la génération.
++#[derive(Clone, Copy, Debug, Default)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct OpdataCache {
++    /// Pas de phase, ou `PHASE_STEP_DYNAMIC` si la PM est active.
++    pub phase_step: u32,
++    /// Total level * 8 + KSL.
++    pub total_level: u32,
++    /// Valeur brute block/fréquence (sert à calculer phase_step).
++    pub block_freq: u32,
++    /// Détune (sert à calculer phase_step).
++    pub detune: i32,
++    /// Multiple (x.1, sert à calculer phase_step).
++    pub multiple: u32,
++    /// Niveau de sustain, décalé vers les valeurs d'enveloppe.
++    pub eg_sustain: u32,
++    /// Taux d'enveloppe, KSR inclus.
++    pub eg_rate: [u8; EG_STATES],
++    /// Décalage d'enveloppe.
++    pub eg_shift: u8,
++}
++
++impl OpdataCache {
++    /// Valeur de `phase_step` demandant un recalcul à chaque échantillon (changements de PM LFO).
++    pub const PHASE_STEP_DYNAMIC: u32 = 1;
++}
++
++/// Taille d'une forme d'onde sinus complète.
++pub const WAVEFORM_LENGTH: usize = 0x400;
++/// Valeur retournée par `write` pour les canaux rythme (OPL seulement).
++pub const RHYTHM_CHANNEL: u32 = 0xff;
++
++const LFO_MAX_COUNT: [u8; 8] = [109, 78, 72, 68, 63, 45, 9, 6];
++
++const fn operator_list(o1: u8, o2: u8, o3: u8, o4: u8) -> u32 {
++    (o1 as u32) | ((o2 as u32) << 8) | ((o3 as u32) << 16) | ((o4 as u32) << 24)
++}
++
++/// Opérateurs de chaque canal (ordre : carrier 1, carrier 2, modulator 1, modulator 2).
++const FIXED_MAP: [u32; 6] = [
++    operator_list(0, 6, 3, 9),
++    operator_list(1, 7, 4, 10),
++    operator_list(2, 8, 5, 11),
++    operator_list(12, 18, 15, 21),
++    operator_list(13, 19, 16, 22),
++    operator_list(14, 20, 17, 23),
++];
++
++/// KSR appliqué au taux brut : ignoré si le taux brut est 0, plafonné à 63.
++fn effective_rate(rawrate: u32, ksr: u32) -> u8 {
++    if rawrate == 0 {
++        0
++    } else {
++        (rawrate + ksr).min(63) as u8
++    }
++}
++
++/// Registres OPNA.
++#[derive(Clone, Debug)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct OpnRegisters {
++    lfo_counter: u32,
++    lfo_am: u8,
++    #[cfg_attr(feature = "serde", serde(with = "crate::serde_arr"))]
++    regdata: [u8; OpnRegisters::REGISTERS],
++    #[cfg_attr(feature = "serde", serde(with = "crate::serde_arr"))]
++    waveform: [u16; WAVEFORM_LENGTH],
++}
++
++impl Default for OpnRegisters {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl OpnRegisters {
++    // constantes
++    pub const OUTPUTS: u32 = 2;
++    pub const CHANNELS: u32 = 6;
++    pub const ALL_CHANNELS: u32 = (1 << Self::CHANNELS) - 1;
++    pub const OPERATORS: u32 = Self::CHANNELS * 4;
++    pub const WAVEFORMS: u32 = 1;
++    pub const REGISTERS: usize = 0x200;
++    pub const REG_MODE: u32 = 0x27;
++    pub const DEFAULT_PRESCALE: u32 = 6;
++    pub const EG_CLOCK_DIVIDER: u32 = 3;
++    pub const CSM_TRIGGER_MASK: u32 = 1 << 2;
++    pub const STATUS_TIMERA: u8 = 0x01;
++    pub const STATUS_TIMERB: u8 = 0x02;
++    pub const STATUS_BUSY: u8 = 0x80;
++    pub const STATUS_IRQ: u8 = 0;
++    pub const DYNAMIC_OPS: bool = false;
++    pub const EG_HAS_DEPRESS: bool = false;
++    pub const EG_HAS_REVERB: bool = false;
++    pub const EG_HAS_SSG: bool = true;
++    pub const MODULATOR_DELAY: bool = false;
++
++    /// Constructeur : crée la forme d'onde.
++    pub fn new() -> Self {
++        let mut waveform = [0u16; WAVEFORM_LENGTH];
++        for (index, w) in waveform.iter_mut().enumerate() {
++            let index = index as u32;
++            *w = (abs_sin_attenuation(index) | (bitfield(index, 9, 1) << 15)) as u16;
++        }
++        OpnRegisters {
++            lfo_counter: 0,
++            lfo_am: 0,
++            regdata: [0; Self::REGISTERS],
++            waveform,
++        }
++    }
++
++    /// Retour à l'état initial.
++    pub fn reset(&mut self) {
++        self.regdata.fill(0);
++        // sortie activée sur les deux canaux par défaut
++        for i in [0xb4, 0xb5, 0xb6, 0x1b4, 0x1b5, 0x1b6] {
++            self.regdata[i] = 0xc0;
++        }
++    }
++
++    /// Table de sinus (WAVEFORMS = 1).
++    pub fn waveform(&self) -> &[u16; WAVEFORM_LENGTH] {
++        &self.waveform
++    }
++
++    /// Numéro de canal -> décalage de registre.
++    pub const fn channel_offset(chnum: u32) -> u32 {
++        (chnum % 3) + 0x100 * (chnum / 3)
++    }
++
++    /// Numéro d'opérateur -> décalage de registre.
++    pub const fn operator_offset(opnum: u32) -> u32 {
++        (opnum % 12) + ((opnum % 12) / 3) + 0x100 * (opnum / 12)
++    }
++
++    /// Opérateurs de chaque canal (fixe pour OPN).
++    pub fn operator_map(&self) -> [u32; 6] {
++        FIXED_MAP
++    }
++
++    /// Lecture d'un registre.
++    pub fn read(&self, index: u16) -> u8 {
++        self.regdata[index as usize]
++    }
++
++    /// Écriture dans le tableau de registres ; retourne true pour un key on/off
++    /// (`channel` et `opmask` sont alors renseignés).
++    pub fn write(&mut self, index: u16, data: u8, channel: &mut u32, opmask: &mut u32) -> bool {
++        debug_assert!((index as usize) < Self::REGISTERS);
++        let idx = index as usize;
++
++        // 0xa0-af / 0x1a0-af : paires verrouillées ; les registres 0xb8-bf servent de verrou temporaire
++        if (index & 0xf0) == 0xa0 {
++            if bitfield(index as u32, 0, 2) == 3 {
++                return false;
++            }
++            let latchindex = 0xb8 | bitfield(index as u32, 3, 1) as usize;
++            if bitfield(index as u32, 2, 1) != 0 {
++                // l'écriture de la moitié haute ne fait que verrouiller (6 bits utiles)
++                self.regdata[latchindex] = data & 0x3f;
++            } else {
++                // l'écriture de la moitié basse applique aussi le verrou
++                self.regdata[idx] = data;
++                self.regdata[idx | 4] = self.regdata[latchindex];
++            }
++            return false;
++        } else if (index & 0xf8) == 0xb8 {
++            // registres 0xb8-0xbf : usage interne
++            return false;
++        }
++
++        // tout le reste est normal
++        self.regdata[idx] = data;
++
++        // écriture du registre key on
++        if index == 0x28 {
++            *channel = bitfield(data as u32, 0, 2);
++            if *channel == 3 {
++                return false;
++            }
++            *channel += bitfield(data as u32, 2, 1) * 3;
++            *opmask = bitfield(data as u32, 4, 4);
++            return true;
++        }
++        false
++    }
++
++    /// Cadence le LFO (pas de bruit sur OPN) ; retourne la valeur PM du LFO.
++    pub fn clock_noise_and_lfo(&mut self) -> i32 {
++        // LFO désactivé : sortie rapide à 0 ; la position 0 donne une valeur AM de 0x3f
++        if self.lfo_enable() == 0 {
++            self.lfo_counter = 0;
++            self.lfo_am = 0x3f;
++            return 0;
++        }
++
++        let subcount = (self.lfo_counter as u8) as u32;
++        self.lfo_counter = self.lfo_counter.wrapping_add(1);
++
++        // au franchissement du diviseur on ajoute de quoi le remettre à zéro (décalage d'un cran voulu)
++        if subcount >= LFO_MAX_COUNT[self.lfo_rate() as usize] as u32 {
++            self.lfo_counter = self
++                .lfo_counter
++                .wrapping_add(0x101u32.wrapping_sub(subcount));
++        }
++
++        // valeur AM sur 7 bits à partir du bit 8 : on prend les 6 bas
++        self.lfo_am = bitfield(self.lfo_counter, 8, 6) as u8;
++
++        // la première moitié de la période AM (bit 6 == 0) est inversée
++        if bitfield(self.lfo_counter, 8 + 6, 1) == 0 {
++            self.lfo_am ^= 0x3f;
++        }
++
++        // valeur PM sur 5 bits à partir du bit 10 : on prend les 3 bas
++        let mut pm = bitfield(self.lfo_counter, 10, 3) as i32;
++
++        // PM réfléchie selon le bit 3
++        if bitfield(self.lfo_counter, 10 + 3, 1) != 0 {
++            pm ^= 7;
++        }
++
++        // PM niée selon le bit 4
++        if bitfield(self.lfo_counter, 10 + 4, 1) != 0 {
++            -pm
++        } else {
++            pm
++        }
++    }
++
++    /// Remet le LFO à zéro.
++    pub fn reset_lfo(&mut self) {
++        self.lfo_counter = 0;
++    }
++
++    /// Décalage AM du LFO pour le canal donné.
++    pub fn lfo_am_offset(&self, choffs: u32) -> u32 {
++        // décalage de sensibilité AM : [7, 3, 1, 0]
++        let am_shift = (1u32 << (self.ch_lfo_am_sens(choffs) ^ 3)) - 1;
++        // la valeur AM brute va de 0 à 3F : on la double (7 bits) avant le décalage final
++        ((self.lfo_am as u32) << 1) >> am_shift
++    }
++
++    /// État du bruit (absent sur OPN).
++    pub fn noise_state(&self) -> u32 {
++        0
++    }
++
++    /// Remplit le cache de l'opérateur avec des données précalculées.
++    pub fn cache_operator_data(&self, choffs: u32, opoffs: u32, cache: &mut OpdataCache) {
++        // fréquence du canal
++        cache.block_freq = self.ch_block_freq(choffs);
++        let mut block_freq = cache.block_freq;
++
++        // mode multi-fréquence et canal 2 : on prend l'une des fréquences spéciales
++        if self.multi_freq() != 0 && choffs == 2 {
++            if opoffs == 2 {
++                cache.block_freq = self.multi_block_freq(1);
++                block_freq = cache.block_freq;
++            } else if opoffs == 10 {
++                cache.block_freq = self.multi_block_freq(2);
++                block_freq = cache.block_freq;
++            } else if opoffs == 6 {
++                cache.block_freq = self.multi_block_freq(0);
++                block_freq = cache.block_freq;
++            }
++        }
++
++        // key code de 5 bits : les 4 bits hauts plus une formule pour le dernier bit
++        let mut keycode = bitfield(block_freq, 10, 4) << 1;
++
++        // (F11 & (F10 | F9 | F8)) | (!F11 & F10 & F9 & F8), lu dans une constante 16 bits
++        keycode |= bit(0xfe80, bitfield(block_freq, 7, 4) as i32);
++
++        // ajustement de détune
++        cache.detune = detune_adjustment(self.op_detune(opoffs), keycode);
++
++        // multiple en x.1 (0 signifie 0,5)
++        cache.multiple = self.op_multiple(opoffs) * 2;
++        if cache.multiple == 0 {
++            cache.multiple = 1;
++        }
++
++        // pas de phase, ou PHASE_STEP_DYNAMIC si la PM est active (dépend de block_freq, detune, multiple)
++        if self.lfo_enable() == 0 || self.ch_lfo_pm_sens(choffs) == 0 {
++            cache.phase_step = self.compute_phase_step(choffs, opoffs, cache, 0);
++        } else {
++            cache.phase_step = OpdataCache::PHASE_STEP_DYNAMIC;
++        }
++
++        // total level multiplié par 8
++        cache.total_level = self.op_total_level(opoffs) << 3;
++
++        // niveau de sustain sur 4 bits, mais 15 signifie 31 : 5 bits effectifs
++        cache.eg_sustain = self.op_sustain_level(opoffs);
++        cache.eg_sustain |= (cache.eg_sustain + 1) & 0x10;
++        cache.eg_sustain <<= 5;
++
++        // ajustement KSR des taux d'enveloppe
++        let ksrval = keycode >> (self.op_ksr(opoffs) ^ 3);
++        cache.eg_rate[EG_ATTACK] = effective_rate(self.op_attack_rate(opoffs) * 2, ksrval);
++        cache.eg_rate[EG_DECAY] = effective_rate(self.op_decay_rate(opoffs) * 2, ksrval);
++        cache.eg_rate[EG_SUSTAIN] = effective_rate(self.op_sustain_rate(opoffs) * 2, ksrval);
++        cache.eg_rate[EG_RELEASE] = effective_rate(self.op_release_rate(opoffs) * 4 + 2, ksrval);
++    }
++
++    /// Calcule le pas de phase pour une valeur PM donnée.
++    pub fn compute_phase_step(
++        &self,
++        choffs: u32,
++        _opoffs: u32,
++        cache: &OpdataCache,
++        lfo_raw_pm: i32,
++    ) -> u32 {
++        // l'OPN n'a qu'un paramètre de détune et utilise des FNUM au lieu de key codes
++        // numéro de fréquence (11 bits bas de block_freq)
++        let mut fnum = bitfield(cache.block_freq, 0, 11) << 1;
++
++        // sensibilité PM non nulle : calcul de l'ajustement
++        let pm_sensitivity = self.ch_lfo_pm_sens(choffs);
++        if pm_sensitivity != 0 {
++            // ajustement de phase d'après les 7 bits hauts de FNUM et la profondeur PM
++            fnum = fnum.wrapping_add(opn_lfo_pm_phase_adjustment(
++                bitfield(cache.block_freq, 4, 7),
++                pm_sensitivity,
++                lfo_raw_pm,
++            ) as u32);
++            // fnum reste sur 12 bits
++            fnum &= 0xfff;
++        }
++
++        // décalage de bloc pour obtenir le pas de phase
++        let block = bitfield(cache.block_freq, 11, 3);
++        let mut phase_step = (fnum << block) >> 2;
++
++        // détune d'après le key code
++        phase_step = phase_step.wrapping_add(cache.detune as u32);
++
++        // limité à 17 bits au cas où le détune déborde
++        phase_step &= 0x1ffff;
++
++        // multiplicateur de fréquence (en cache comme valeur x.1)
++        phase_step.wrapping_mul(cache.multiple) >> 1
++    }
++
++    // ---- accesseurs communs (valeurs par défaut de fm_registers_base) ----
++    pub fn status_mask(&self) -> u32 {
++        0
++    }
++    pub fn irq_reset(&self) -> u32 {
++        0
++    }
++    pub fn noise_enable(&self) -> u32 {
++        0
++    }
++    pub fn rhythm_enable(&self) -> u32 {
++        0
++    }
++
++    // ---- registres système ----
++    pub fn test(&self) -> u32 {
++        self.byte(0x21, 0, 8, 0)
++    }
++    pub fn lfo_enable(&self) -> u32 {
++        self.byte(0x22, 3, 1, 0)
++    }
++    pub fn lfo_rate(&self) -> u32 {
++        self.byte(0x22, 0, 3, 0)
++    }
++    pub fn timer_a_value(&self) -> u32 {
++        self.word(0x24, 0, 8, 0x25, 0, 2, 0)
++    }
++    pub fn timer_b_value(&self) -> u32 {
++        self.byte(0x26, 0, 8, 0)
++    }
++    pub fn csm(&self) -> u32 {
++        (self.byte(0x27, 6, 2, 0) == 2) as u32
++    }
++    pub fn multi_freq(&self) -> u32 {
++        (self.byte(0x27, 6, 2, 0) != 0) as u32
++    }
++    pub fn reset_timer_b(&self) -> u32 {
++        self.byte(0x27, 5, 1, 0)
++    }
++    pub fn reset_timer_a(&self) -> u32 {
++        self.byte(0x27, 4, 1, 0)
++    }
++    pub fn enable_timer_b(&self) -> u32 {
++        self.byte(0x27, 3, 1, 0)
++    }
++    pub fn enable_timer_a(&self) -> u32 {
++        self.byte(0x27, 2, 1, 0)
++    }
++    pub fn load_timer_b(&self) -> u32 {
++        self.byte(0x27, 1, 1, 0)
++    }
++    pub fn load_timer_a(&self) -> u32 {
++        self.byte(0x27, 0, 1, 0)
++    }
++    pub fn multi_block_freq(&self, num: u32) -> u32 {
++        self.word(0xac, 0, 6, 0xa8, 0, 8, num)
++    }
++
++    // ---- registres par canal ----
++    pub fn ch_block_freq(&self, choffs: u32) -> u32 {
++        self.word(0xa4, 0, 6, 0xa0, 0, 8, choffs)
++    }
++    pub fn ch_feedback(&self, choffs: u32) -> u32 {
++        self.byte(0xb0, 3, 3, choffs)
++    }
++    pub fn ch_algorithm(&self, choffs: u32) -> u32 {
++        self.byte(0xb0, 0, 3, choffs)
++    }
++    pub fn ch_output_any(&self, choffs: u32) -> u32 {
++        self.byte(0xb4, 6, 2, choffs)
++    }
++    pub fn ch_output_0(&self, choffs: u32) -> u32 {
++        self.byte(0xb4, 7, 1, choffs)
++    }
++    pub fn ch_output_1(&self, choffs: u32) -> u32 {
++        self.byte(0xb4, 6, 1, choffs)
++    }
++    pub fn ch_output_2(&self, _choffs: u32) -> u32 {
++        0
++    }
++    pub fn ch_output_3(&self, _choffs: u32) -> u32 {
++        0
++    }
++    pub fn ch_lfo_am_sens(&self, choffs: u32) -> u32 {
++        self.byte(0xb4, 4, 2, choffs)
++    }
++    pub fn ch_lfo_pm_sens(&self, choffs: u32) -> u32 {
++        self.byte(0xb4, 0, 3, choffs)
++    }
++
++    // ---- registres par opérateur ----
++    pub fn op_detune(&self, opoffs: u32) -> u32 {
++        self.byte(0x30, 4, 3, opoffs)
++    }
++    pub fn op_multiple(&self, opoffs: u32) -> u32 {
++        self.byte(0x30, 0, 4, opoffs)
++    }
++    pub fn op_total_level(&self, opoffs: u32) -> u32 {
++        self.byte(0x40, 0, 7, opoffs)
++    }
++    pub fn op_ksr(&self, opoffs: u32) -> u32 {
++        self.byte(0x50, 6, 2, opoffs)
++    }
++    pub fn op_attack_rate(&self, opoffs: u32) -> u32 {
++        self.byte(0x50, 0, 5, opoffs)
++    }
++    pub fn op_decay_rate(&self, opoffs: u32) -> u32 {
++        self.byte(0x60, 0, 5, opoffs)
++    }
++    pub fn op_lfo_am_enable(&self, opoffs: u32) -> u32 {
++        self.byte(0x60, 7, 1, opoffs)
++    }
++    pub fn op_sustain_rate(&self, opoffs: u32) -> u32 {
++        self.byte(0x70, 0, 5, opoffs)
++    }
++    pub fn op_sustain_level(&self, opoffs: u32) -> u32 {
++        self.byte(0x80, 4, 4, opoffs)
++    }
++    pub fn op_release_rate(&self, opoffs: u32) -> u32 {
++        self.byte(0x80, 0, 4, opoffs)
++    }
++    pub fn op_ssg_eg_enable(&self, opoffs: u32) -> u32 {
++        self.byte(0x90, 3, 1, opoffs)
++    }
++    pub fn op_ssg_eg_mode(&self, opoffs: u32) -> u32 {
++        self.byte(0x90, 0, 3, opoffs)
++    }
++
++    /// Champ de bits extrait d'un octet.
++    fn byte(&self, offset: u32, start: u32, count: u32, extra_offset: u32) -> u32 {
++        bitfield(
++            self.regdata[(offset + extra_offset) as usize] as u32,
++            start as i32,
++            count as i32,
++        )
++    }
++
++    /// Champ de bits extrait d'une paire d'octets, bits de poids fort en premier.
++    #[allow(clippy::too_many_arguments)]
++    fn word(
++        &self,
++        offset1: u32,
++        start1: u32,
++        count1: u32,
++        offset2: u32,
++        start2: u32,
++        count2: u32,
++        extra_offset: u32,
++    ) -> u32 {
++        (self.byte(offset1, start1, count1, extra_offset) << count2)
++            | self.byte(offset2, start2, count2, extra_offset)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn regs() -> OpnRegisters {
++        let mut r = OpnRegisters::new();
++        r.reset();
++        r
++    }
++
++    #[test]
++    fn reset_clears_and_enables_outputs() {
++        let mut r = OpnRegisters::new();
++        let (mut ch, mut mask) = (0, 0);
++        r.write(0x30, 0x71, &mut ch, &mut mask);
++        r.reset();
++        assert_eq!(r.read(0x30), 0);
++        for i in [0xb4u16, 0xb5, 0xb6, 0x1b4, 0x1b5, 0x1b6] {
++            assert_eq!(r.read(i), 0xc0);
++        }
++        assert_eq!(r.read(0xb0), 0);
++        assert_eq!(r.ch_output_0(0), 1);
++        assert_eq!(r.ch_output_1(0), 1);
++    }
++
++    #[test]
++    fn waveform_has_sign_bit_in_second_half() {
++        let r = regs();
++        assert_eq!(r.waveform()[0], 0x859);
++        assert_eq!(r.waveform()[0x200], 0x859 | 0x8000);
++        assert_eq!(r.waveform()[0x100], 0);
++    }
++
++    #[test]
++    fn key_on_write() {
++        let mut r = regs();
++        let (mut ch, mut mask) = (99, 99);
++        assert!(r.write(0x28, 0xF1, &mut ch, &mut mask));
++        assert_eq!((ch, mask), (1, 0xF));
++        assert!(r.write(0x28, 0x25, &mut ch, &mut mask)); // bit 2 : canal 3 + (5 & 3 = 1) => 4
++        assert_eq!((ch, mask), (4, 2));
++        assert!(!r.write(0x28, 0xF3, &mut ch, &mut mask)); // canal 3 invalide
++    }
++
++    #[test]
++    fn frequency_latch_pair() {
++        let mut r = regs();
++        let (mut ch, mut mask) = (0, 0);
++        assert!(!r.write(0xA4, 0x22, &mut ch, &mut mask)); // haut : verrou seulement
++        assert_eq!(r.ch_block_freq(0), 0);
++        assert!(!r.write(0xA0, 0x34, &mut ch, &mut mask)); // bas : applique le verrou
++        assert_eq!(r.ch_block_freq(0), (0x22 << 8) | 0x34);
++        assert!(!r.write(0xA7, 0xFF, &mut ch, &mut mask)); // index & 3 == 3 : ignoré
++                                                           // seconde moitié du jeu de registres (0x1A4/0x1A0) : canal 3
++        r.write(0x1A4, 0x0B, &mut ch, &mut mask);
++        r.write(0x1A0, 0x56, &mut ch, &mut mask);
++        assert_eq!(
++            r.ch_block_freq(OpnRegisters::channel_offset(3)),
++            (0x0B << 8) | 0x56
++        );
++    }
++
++    #[test]
++    fn operator_cache_fields() {
++        let mut r = regs();
++        let (mut ch, mut mask) = (0, 0);
++        r.write(0x30, 0x71, &mut ch, &mut mask); // detune 7, multiple 1
++        r.write(0x40, 0x2A, &mut ch, &mut mask); // TL 0x2A
++        r.write(0x50, 0x5F, &mut ch, &mut mask); // KSR 1, AR 31
++        r.write(0x60, 0x0A, &mut ch, &mut mask); // DR 10
++        r.write(0x70, 0x03, &mut ch, &mut mask); // SR 3
++        r.write(0x80, 0xFB, &mut ch, &mut mask); // SL 15, RR 11
++        r.write(0xA4, 0x22, &mut ch, &mut mask);
++        r.write(0xA0, 0x34, &mut ch, &mut mask);
++        let mut c = OpdataCache::default();
++        r.cache_operator_data(0, 0, &mut c);
++        assert_eq!(c.block_freq, 0x2234);
++        assert_eq!(c.multiple, 2);
++        assert_eq!(c.total_level, 0x2A << 3);
++        assert_eq!(c.eg_sustain, 31 << 5);
++        // keycode : bits 13-10 de block_freq = 0x8 -> 0x10 ; bit bas : bit (0xfe80 >> 0x4) = (0xfe80>>4)&1 = 0
++        let keycode = 0x10;
++        assert_eq!(c.detune, -detune_adjustment(3, keycode));
++        let ksr = keycode >> (1 ^ 3);
++        assert_eq!(c.eg_rate[EG_ATTACK] as u32, (62 + ksr).min(63));
++        assert_eq!(c.eg_rate[EG_DECAY] as u32, 20 + ksr);
++        assert_eq!(c.eg_rate[EG_SUSTAIN] as u32, 6 + ksr);
++        assert_eq!(c.eg_rate[EG_RELEASE] as u32, 46 + ksr);
++        // LFO désactivé : phase_step calculé
++        assert_ne!(c.phase_step, OpdataCache::PHASE_STEP_DYNAMIC);
++        let fnum = (0x234u32 << 1) & 0xfff;
++        let step = ((((fnum << 4) >> 2).wrapping_add(c.detune as u32) & 0x1ffff) * c.multiple) >> 1;
++        assert_eq!(c.phase_step, step);
++    }
++
++    #[test]
++    fn pm_active_makes_phase_step_dynamic() {
++        let mut r = regs();
++        let (mut ch, mut mask) = (0, 0);
++        r.write(0x22, 0x08, &mut ch, &mut mask); // LFO enable
++        r.write(0xB4, 0xC3, &mut ch, &mut mask); // PM sens 3
++        let mut c = OpdataCache::default();
++        r.cache_operator_data(0, 0, &mut c);
++        assert_eq!(c.phase_step, OpdataCache::PHASE_STEP_DYNAMIC);
++    }
++
++    #[test]
++    fn lfo_disabled_gives_am_3f_and_zero_pm() {
++        let mut r = regs();
++        assert_eq!(r.clock_noise_and_lfo(), 0);
++        assert_eq!(r.lfo_am_offset(0), (0x3fu32 << 1) >> ((1 << 3) - 1));
++    }
++
++    #[test]
++    fn lfo_counts_and_wraps() {
++        let mut r = regs();
++        let (mut ch, mut mask) = (0, 0);
++        r.write(0x22, 0x0F, &mut ch, &mut mask); // enable, rate 7 (max count 6)
++        let mut pm = Vec::new();
++        for _ in 0..40000 {
++            pm.push(r.clock_noise_and_lfo());
++        }
++        assert!(pm.iter().all(|v| (-7..=7).contains(v)));
++        assert!(pm.iter().any(|&v| v > 0) && pm.iter().any(|&v| v < 0));
++    }
++
++    #[test]
++    fn operator_maps_and_offsets() {
++        let r = regs();
++        assert_eq!(r.operator_map()[0], operator_list(0, 6, 3, 9));
++        assert_eq!(r.operator_map()[5], operator_list(14, 20, 17, 23));
++        assert_eq!(OpnRegisters::channel_offset(4), 1 + 0x100);
++        assert_eq!(OpnRegisters::operator_offset(13), 1 + 0x100);
++        assert_eq!(OpnRegisters::operator_offset(11), 11 + 3);
++    }
++}
+diff --git a/crates/bd-ym2203/src/resampler.rs b/crates/bd-ym2203/src/resampler.rs
+new file mode 100644
+index 0000000..2d8a007
+--- /dev/null
++++ b/crates/bd-ym2203/src/resampler.rs
+@@ -0,0 +1,203 @@
++// license:BSD-3-Clause
++// copyright-holders:Aaron Giles
++//! Rééchantillonneur SSG (`ssg_resampler`) : ramène la sortie du SSG à la cadence de sortie de la puce.
++//! Porté de ref/ymfm/src/ymfm_opn.h (l.337-410) et ymfm_opn.cpp (l.448-640).
++//!
++//! PORT-NOTE : le YM2610 instancie `ssg_resampler<output_data, 2, true>` (3 sorties, premier index 2,
++//! mélange sur une seule sortie) : ces paramètres sont fixés ici. Seuls les rééchantillonneurs
++//! utilisés en fidélité MED (2:9, et le nop pour un SSG surchargé) sont portés ; les autres rapports
++//! de `configure` sont refusés. Le C++ garde une référence au SSG ; ici le SSG est passé en argument.
++
++use crate::common::{bitfield, Output};
++use crate::ssg::SsgEngine;
++
++/// Index du premier échantillon écrit dans la sortie (FM gauche/droite occupent 0 et 1).
++const FIRST_OUTPUT: usize = 2;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++enum Resampler {
++    Nop,
++    TwoNine,
++}
++
++#[derive(Clone, Debug)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct SsgResampler {
++    sampindex: u32,
++    resampler: Resampler,
++    last: Output<3>,
++}
++
++impl Default for SsgResampler {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl SsgResampler {
++    /// Constructeur.
++    pub fn new() -> Self {
++        let mut last = Output::<3> { data: [0; 3] };
++        last.clear();
++        SsgResampler {
++            sampindex: 0,
++            resampler: Resampler::Nop,
++            last,
++        }
++    }
++
++    /// Index d'échantillon courant.
++    pub fn sampindex(&self) -> u32 {
++        self.sampindex
++    }
++
++    /// Configure un nouveau rapport (échantillons de sortie / échantillons SSG).
++    pub fn configure(&mut self, outsamples: u8, srcsamples: u8) {
++        self.resampler = match (outsamples, srcsamples) {
++            (2, 9) => Resampler::TwoNine, // 2:9
++            (0, 0) => Resampler::Nop,     // 0:0
++            _ => panic!("rapport SSG non porte : {outsamples}:{srcsamples}"),
++        };
++    }
++
++    /// Rééchantillonne `numsamples` échantillons dans `output` (3 sorties par échantillon).
++    pub fn resample(&mut self, ssg: &mut SsgEngine, output: &mut [[i32; 3]], numsamples: u32) {
++        match self.resampler {
++            Resampler::TwoNine => self.resample_2_9(ssg, output, numsamples),
++            Resampler::Nop => self.resample_nop(output, numsamples),
++        }
++    }
++
++    /// Ajoute la dernière valeur calculée aux sommes, avec le facteur donné.
++    fn add_last(&self, sum0: &mut i32, sum1: &mut i32, sum2: &mut i32, scale: i32) {
++        *sum0 = sum0.wrapping_add(self.last.data[0].wrapping_mul(scale));
++        *sum1 = sum1.wrapping_add(self.last.data[1].wrapping_mul(scale));
++        *sum2 = sum2.wrapping_add(self.last.data[2].wrapping_mul(scale));
++    }
++
++    /// Cadence une nouvelle valeur puis l'ajoute aux sommes, avec le facteur donné.
++    fn clock_and_add(
++        &mut self,
++        ssg: &mut SsgEngine,
++        sum0: &mut i32,
++        sum1: &mut i32,
++        sum2: &mut i32,
++        scale: i32,
++    ) {
++        ssg.clock();
++        ssg.output(&mut self.last);
++        self.add_last(sum0, sum1, sum2, scale);
++    }
++
++    /// Écrit les sommes dans la sortie, avec le diviseur donné (MixTo1 = vrai).
++    fn write_to_output(
++        &mut self,
++        output: &mut [i32; 3],
++        sum0: i32,
++        sum1: i32,
++        sum2: i32,
++        divisor: i32,
++    ) {
++        // mélange sur une seule sortie : facteur 2/3 pour éviter le débordement
++        output[FIRST_OUTPUT] =
++            sum0.wrapping_add(sum1).wrapping_add(sum2).wrapping_mul(2) / (3 * divisor);
++
++        // suit l'index d'échantillon ici
++        self.sampindex = self.sampindex.wrapping_add(1);
++    }
++
++    /// 9 échantillons SSG pour 2 échantillons de sortie.
++    fn resample_2_9(&mut self, ssg: &mut SsgEngine, output: &mut [[i32; 3]], numsamples: u32) {
++        for out in output.iter_mut().take(numsamples as usize) {
++            let (mut sum0, mut sum1, mut sum2) = (0i32, 0i32, 0i32);
++            if bitfield(self.sampindex, 0, 1) != 0 {
++                self.add_last(&mut sum0, &mut sum1, &mut sum2, 1);
++            }
++            self.clock_and_add(ssg, &mut sum0, &mut sum1, &mut sum2, 2);
++            self.clock_and_add(ssg, &mut sum0, &mut sum1, &mut sum2, 2);
++            self.clock_and_add(ssg, &mut sum0, &mut sum1, &mut sum2, 2);
++            self.clock_and_add(ssg, &mut sum0, &mut sum1, &mut sum2, 2);
++            if bitfield(self.sampindex, 0, 1) == 0 {
++                self.clock_and_add(ssg, &mut sum0, &mut sum1, &mut sum2, 1);
++            }
++            self.write_to_output(out, sum0, sum1, sum2, 9);
++        }
++    }
++
++    /// Rééchantillonneur nul : incrémente seulement l'index d'échantillon.
++    fn resample_nop(&mut self, _output: &mut [[i32; 3]], numsamples: u32) {
++        self.sampindex = self.sampindex.wrapping_add(numsamples);
++    }
++
++    #[cfg(test)]
++    pub(crate) fn test_set_last(&mut self, last: [i32; 3]) {
++        self.last.data = last;
++    }
++
++    #[cfg(test)]
++    pub(crate) fn test_set_sampindex(&mut self, sampindex: u32) {
++        self.sampindex = sampindex;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::common::YmfmInterface;
++
++    struct Dummy;
++    impl YmfmInterface for Dummy {
++        fn sync_mode_write(&mut self, _data: u8) {}
++        fn sync_check_interrupts(&mut self) {}
++    }
++
++    fn silent_ssg() -> SsgEngine {
++        let mut ssg = SsgEngine::new(Box::new(Dummy));
++        ssg.reset();
++        ssg
++    }
++
++    #[test]
++    fn nop_only_advances_the_sample_index() {
++        let mut ssg = silent_ssg();
++        let mut r = SsgResampler::new();
++        let mut out = [[7, 8, 9]; 3];
++        r.resample(&mut ssg, &mut out, 3);
++        assert_eq!(r.sampindex(), 3);
++        assert_eq!(out, [[7, 8, 9]; 3]);
++    }
++
++    #[test]
++    fn two_nine_odd_index_reuses_last_value() {
++        let mut ssg = silent_ssg();
++        let mut r = SsgResampler::new();
++        r.configure(2, 9);
++        r.test_set_sampindex(1);
++        r.test_set_last([9, 9, 9]);
++        let mut out = [[1, 2, 0]];
++        r.resample(&mut ssg, &mut out, 1);
++        // sommes : last * 1 = 9 chacune ; les 4 clock_and_add d'un SSG muet ajoutent 0
++        // sortie = (9+9+9) * 2 / (3 * 9) = 2 ; seul out[2] est écrit
++        assert_eq!(out[0], [1, 2, (9 + 9 + 9) * 2 / (3 * 9)]);
++        assert_eq!(r.sampindex(), 2);
++    }
++
++    #[test]
++    fn two_nine_even_index_clocks_five_times() {
++        let mut ssg = silent_ssg();
++        let mut r = SsgResampler::new();
++        r.configure(2, 9);
++        r.test_set_last([9, 9, 9]); // sampindex 0 : last n'est pas réutilisé
++        let mut out = [[0, 0, 5]];
++        r.resample(&mut ssg, &mut out, 1);
++        assert_eq!(out[0][2], 0);
++        assert_eq!(r.sampindex(), 1);
++    }
++
++    #[test]
++    #[should_panic]
++    fn unsupported_ratio_is_rejected() {
++        SsgResampler::new().configure(4, 1);
++    }
++}
+diff --git a/crates/bd-ym2203/src/serde_arr.rs b/crates/bd-ym2203/src/serde_arr.rs
+new file mode 100644
+index 0000000..0ddbb8d
+--- /dev/null
++++ b/crates/bd-ym2203/src/serde_arr.rs
+@@ -0,0 +1,19 @@
++//! Sérialisation serde des tableaux de taille quelconque (serde s'arrête à 32 éléments).
++
++use serde::de::Error;
++use serde::{Deserialize, Deserializer, Serialize, Serializer};
++
++pub fn serialize<S: Serializer, T: Serialize, const N: usize>(
++    a: &[T; N],
++    s: S,
++) -> Result<S::Ok, S::Error> {
++    a.as_slice().serialize(s)
++}
++
++pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
++    d: D,
++) -> Result<[T; N], D::Error> {
++    Vec::<T>::deserialize(d)?
++        .try_into()
++        .map_err(|_| D::Error::custom("taille de tableau"))
++}
+diff --git a/crates/bd-ym2203/src/ssg.rs b/crates/bd-ym2203/src/ssg.rs
+new file mode 100644
+index 0000000..127a022
+--- /dev/null
++++ b/crates/bd-ym2203/src/ssg.rs
+@@ -0,0 +1,403 @@
++// BSD 3-Clause License
++// Copyright (c) 2021, Aaron Giles. All rights reserved.
++// Ported from ref/ymfm/src/ymfm_ssg.h and ref/ymfm/src/ymfm_ssg.cpp
++
++use crate::common::{bitfield, AccessClass, Output, YmfmInterface};
++
++/// SSG register map (3 tone channels + noise + envelope).
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct SsgRegisters {
++    regdata: [u8; 0x10],
++}
++
++impl Default for SsgRegisters {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl SsgRegisters {
++    pub const OUTPUTS: u32 = 3;
++    pub const CHANNELS: u32 = 3;
++    pub const REGISTERS: u32 = 0x10;
++    pub const ALL_CHANNELS: u32 = (1 << Self::CHANNELS) - 1;
++
++    pub fn new() -> Self {
++        Self { regdata: [0; 0x10] }
++    }
++
++    /// Reset to initial state.
++    pub fn reset(&mut self) {
++        for i in 0..self.regdata.len() {
++            self.regdata[i] = 0;
++        }
++    }
++
++    /// Direct read access to a register.
++    pub fn read(&self, index: u32) -> u8 {
++        self.regdata[index as usize]
++    }
++
++    /// Direct write access to a register.
++    pub fn write(&mut self, index: u32, data: u8) {
++        self.regdata[index as usize] = data;
++    }
++
++    // System-wide registers
++    pub fn noise_period(&self) -> u32 {
++        bitfield(self.regdata[0x06] as u32, 0, 5)
++    }
++
++    pub fn io_b_out(&self) -> bool {
++        bitfield(self.regdata[0x07] as u32, 7, 1) != 0
++    }
++
++    pub fn io_a_out(&self) -> bool {
++        bitfield(self.regdata[0x07] as u32, 6, 1) != 0
++    }
++
++    pub fn envelope_period(&self) -> u32 {
++        (self.regdata[0x0b] as u32) | ((self.regdata[0x0c] as u32) << 8)
++    }
++
++    pub fn envelope_continue(&self) -> bool {
++        bitfield(self.regdata[0x0d] as u32, 3, 1) != 0
++    }
++
++    pub fn envelope_attack(&self) -> bool {
++        bitfield(self.regdata[0x0d] as u32, 2, 1) != 0
++    }
++
++    pub fn envelope_alternate(&self) -> bool {
++        bitfield(self.regdata[0x0d] as u32, 1, 1) != 0
++    }
++
++    pub fn envelope_hold(&self) -> bool {
++        bitfield(self.regdata[0x0d] as u32, 0, 1) != 0
++    }
++
++    pub fn io_a_data(&self) -> u8 {
++        self.regdata[0x0e]
++    }
++
++    pub fn io_b_data(&self) -> u8 {
++        self.regdata[0x0f]
++    }
++
++    // Per-channel registers
++    pub fn ch_noise_enable_n(&self, choffs: u32) -> bool {
++        bitfield(self.regdata[0x07] as u32, 3 + choffs as i32, 1) != 0
++    }
++
++    pub fn ch_tone_enable_n(&self, choffs: u32) -> bool {
++        bitfield(self.regdata[0x07] as u32, choffs as i32, 1) != 0
++    }
++
++    pub fn ch_tone_period(&self, choffs: u32) -> u32 {
++        let low = self.regdata[(2 * choffs) as usize] as u32;
++        let high = bitfield(self.regdata[(0x01 + 2 * choffs) as usize] as u32, 0, 4);
++        low | (high << 8)
++    }
++
++    pub fn ch_envelope_enable(&self, choffs: u32) -> bool {
++        bitfield(self.regdata[(0x08 + choffs) as usize] as u32, 4, 1) != 0
++    }
++
++    pub fn ch_amplitude(&self, choffs: u32) -> u32 {
++        bitfield(self.regdata[(0x08 + choffs) as usize] as u32, 0, 4)
++    }
++}
++
++/// SSG engine (square wave generator with noise and envelope).
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct SsgEngine {
++    #[cfg_attr(feature = "serde", serde(skip, default = "crate::common::null_intf"))]
++    intf: Box<dyn YmfmInterface>,
++    tone_count: [u32; 3],
++    tone_state: [u32; 3],
++    envelope_count: u32,
++    envelope_state: u32,
++    noise_count: u32,
++    noise_state: u32,
++    regs: SsgRegisters,
++}
++
++impl SsgEngine {
++    pub const OUTPUTS: i32 = SsgRegisters::OUTPUTS as i32;
++    pub const CHANNELS: i32 = SsgRegisters::CHANNELS as i32;
++    pub const CLOCK_DIVIDER: i32 = 8;
++
++    pub fn new(intf: Box<dyn YmfmInterface>) -> Self {
++        Self {
++            intf,
++            tone_count: [0, 0, 0],
++            tone_state: [0, 0, 0],
++            envelope_count: 0,
++            envelope_state: 0,
++            noise_count: 0,
++            noise_state: 1,
++            regs: SsgRegisters::new(),
++        }
++    }
++
++    /// Reset the engine state.
++    pub fn reset(&mut self) {
++        // Reset register state
++        self.regs.reset();
++
++        // Reset engine state
++        for chan in 0..3 {
++            self.tone_count[chan] = 0;
++            self.tone_state[chan] = 0;
++        }
++        self.envelope_count = 0;
++        self.envelope_state = 0;
++        self.noise_count = 0;
++        self.noise_state = 1;
++    }
++
++    /// Master clocking function.
++    pub fn clock(&mut self) {
++        // Clock tones; tone period units are clock/16 but since we run at clock/8
++        // that works out for us to toggle the state (50% duty cycle) at twice the
++        // programmed period
++        for chan in 0..3 {
++            self.tone_count[chan] = self.tone_count[chan].wrapping_add(1);
++            if self.tone_count[chan] >= self.regs.ch_tone_period(chan as u32) {
++                self.tone_state[chan] ^= 1;
++                self.tone_count[chan] = 0;
++            }
++        }
++
++        // Clock noise; noise period units are clock/16 but since we run at clock/8,
++        // our counter needs a right shift prior to compare; note that a period of 0
++        // should produce an identical result to a period of 1, so add a special
++        // check against that case
++        self.noise_count = self.noise_count.wrapping_add(1);
++        if ((self.noise_count >> 1) >= self.regs.noise_period()) && (self.noise_count != 1) {
++            let bit0 = bitfield(self.noise_state, 0, 1);
++            let bit3 = bitfield(self.noise_state, 3, 1);
++            let xor_bit = (bit0 ^ bit3) << 17;
++            self.noise_state ^= xor_bit;
++            self.noise_state >>= 1;
++            self.noise_count = 0;
++        }
++
++        // Clock envelope; envelope period units are clock/8 (manual says clock/256
++        // but that's for all 32 steps)
++        self.envelope_count = self.envelope_count.wrapping_add(1);
++        if self.envelope_count >= self.regs.envelope_period() {
++            self.envelope_state = self.envelope_state.wrapping_add(1);
++            self.envelope_count = 0;
++        }
++    }
++
++    /// Compute sum of channel outputs.
++    pub fn output<const N: usize>(&mut self, output: &mut Output<N>) {
++        // Volume to amplitude table, taken from MAME's implementation but biased
++        // so that 0 == 0
++        let s_amplitudes = [
++            0, 32, 78, 141, 178, 222, 262, 306, 369, 441, 509, 585, 701, 836, 965, 1112, 1334,
++            1595, 1853, 2146, 2576, 3081, 3576, 4135, 5000, 6006, 7023, 8155, 9963, 11976, 14132,
++            16382,
++        ];
++
++        // Compute the envelope volume
++        let envelope_volume = if (self.regs.envelope_hold() || !self.regs.envelope_continue())
++            && self.envelope_state >= 32
++        {
++            self.envelope_state = 32;
++            let attack_xor_alt = self.regs.envelope_attack() ^ self.regs.envelope_alternate();
++            if (attack_xor_alt) && self.regs.envelope_continue() {
++                31
++            } else {
++                0
++            }
++        } else {
++            let attack = self.regs.envelope_attack();
++            let effective_attack = if self.regs.envelope_alternate() {
++                attack ^ (bitfield(self.envelope_state, 5, 1) != 0)
++            } else {
++                attack
++            };
++            (self.envelope_state & 31) ^ (if effective_attack { 0 } else { 31 })
++        };
++
++        // Iterate over channels
++        for chan in 0..3 {
++            // Noise depends on the noise state, which is the LSB of m_noise_state
++            let noise_on = (if self.regs.ch_noise_enable_n(chan as u32) {
++                1
++            } else {
++                0
++            }) | (self.noise_state & 1);
++
++            // Tone depends on the current tone state
++            let tone_on = (if self.regs.ch_tone_enable_n(chan as u32) {
++                1
++            } else {
++                0
++            }) | self.tone_state[chan];
++
++            // If neither tone nor noise enabled, return 0
++            let volume = if (noise_on & tone_on) == 0 {
++                0
++            } else if self.regs.ch_envelope_enable(chan as u32) {
++                envelope_volume
++            } else {
++                let mut vol = self.regs.ch_amplitude(chan as u32) * 2;
++                if vol != 0 {
++                    vol |= 1;
++                }
++                vol
++            };
++
++            // Convert to amplitude
++            output.data[chan] = s_amplitudes[volume as usize];
++        }
++    }
++
++    /// Read from the SSG registers.
++    pub fn read(&mut self, regnum: u32) -> u8 {
++        // Read from the I/O ports call the handlers if they are configured for input
++        if regnum == 0x0e && !self.regs.io_a_out() {
++            return self.intf.external_read(AccessClass::IoPort, 0);
++        } else if regnum == 0x0f && !self.regs.io_b_out() {
++            return self.intf.external_read(AccessClass::IoPort, 1);
++        }
++
++        // Otherwise just return the register value
++        self.regs.read(regnum)
++    }
++
++    /// Write to the SSG registers.
++    pub fn write(&mut self, regnum: u32, data: u8) {
++        // Store the raw value to the register array; most writes are passive,
++        // consumed only when needed
++        self.regs.write(regnum, data);
++
++        // Writes to the envelope shape register reset the state
++        if regnum == 0x0d {
++            self.envelope_state = 0;
++        }
++        // Writes to the I/O ports call the handlers if they are configured for output
++        else if regnum == 0x0e && self.regs.io_a_out() {
++            self.intf.external_write(AccessClass::IoPort, 0, data);
++        } else if regnum == 0x0f && self.regs.io_b_out() {
++            self.intf.external_write(AccessClass::IoPort, 1, data);
++        }
++    }
++
++    /// Return a reference to our interface.
++    pub fn intf(&self) -> &dyn YmfmInterface {
++        &*self.intf
++    }
++
++    /// Return a reference to our registers.
++    pub fn regs(&self) -> &SsgRegisters {
++        &self.regs
++    }
++}
++
++#[cfg(feature = "serde")]
++impl SsgEngine {
++    /// Échange les interfaces hôtes (restauration d'un savestate).
++    #[allow(dead_code)] // used by Ym2203::restore (card T403)
++    pub(crate) fn swap_intf(&mut self, other: &mut Self) {
++        std::mem::swap(&mut self.intf, &mut other.intf);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    // Fake interface for testing
++    struct TestInterface {}
++
++    impl YmfmInterface for TestInterface {
++        fn sync_mode_write(&mut self, _data: u8) {}
++        fn sync_check_interrupts(&mut self) {}
++        fn external_read(&mut self, _type: AccessClass, _address: u32) -> u8 {
++            0
++        }
++    }
++
++    #[test]
++    fn test_ssg_reset_all_registers_zero() {
++        let intf = Box::new(TestInterface {});
++        let mut engine = SsgEngine::new(intf);
++        engine.reset();
++
++        // After reset, all registers should be 0
++        for i in 0..16 {
++            assert_eq!(engine.read(i), 0, "Register {} should be 0 after reset", i);
++        }
++    }
++
++    #[test]
++    fn test_ssg_tone_output_basic() {
++        let intf = Box::new(TestInterface {});
++        let mut engine = SsgEngine::new(intf);
++        engine.reset();
++
++        // Set channel A tone period to 1 (reg0=1)
++        engine.write(0x00, 1);
++        // Set channel A volume to 15 (reg8=15)
++        engine.write(0x08, 15);
++        // Mixer: enable tone for channel A only (reg7=0x3E = 0b00111110)
++        // Bit 0 = tone A enable, bit 3 = noise A enable
++        // We want tone A on, so set bit 0
++        engine.write(0x07, 0x3E);
++
++        // Clock and output several times to verify tone generation
++        let mut outputs = Vec::new();
++        for _ in 0..8 {
++            engine.clock();
++            let mut out = Output::<3> { data: [0, 0, 0] };
++            engine.output(&mut out);
++            outputs.push(out.data[0]);
++        }
++
++        // With period=1 and clock/8 rate, tone toggles every clock cycle
++        // Volume 15 -> amplitude index 31 (max) -> 16382
++        // Expected pattern: alternating between max and 0 due to 50% duty cycle
++        assert_eq!(outputs[0], 16382);
++        assert_eq!(outputs[1], 0);
++        assert_eq!(outputs[2], 16382);
++        assert_eq!(outputs[3], 0);
++    }
++
++    #[test]
++    fn test_ssg_envelope_shape() {
++        let intf = Box::new(TestInterface {});
++        let mut engine = SsgEngine::new(intf);
++        engine.reset();
++
++        // Set envelope period to 1 (fast)
++        engine.write(0x0b, 1);
++        engine.write(0x0c, 0);
++        // Envelope shape: attack/decay alternate (reg13=0x0E = 0b00001110)
++        // Bit 2 = attack, bit 1 = alternate
++        engine.write(0x0d, 0x0E);
++
++        // Enable envelope for channel A
++        engine.write(0x08, 0x1F); // envelope enable + max volume
++                                  // Mixer: tone A on
++        engine.write(0x07, 0x3E);
++
++        // Clock and observe envelope progression
++        let mut volumes = Vec::new();
++        for _ in 0..4 {
++            engine.clock();
++            let mut out = Output::<3> { data: [0, 0, 0] };
++            engine.output(&mut out);
++            // Reverse-lookup amplitude to get volume index
++            volumes.push(out.data[0]);
++        }
++
++        // Envelope should be progressing through its shape
++        // With attack/alternate, it goes up then down
++        assert_ne!(volumes[0], volumes[1], "Envelope should change over time");
++    }
++}

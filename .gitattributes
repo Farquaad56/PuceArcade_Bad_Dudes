@@ -2,3 +2,4 @@ ref/** linguist-vendored
 tools/** linguist-vendored
 crates/bd-cart/src/romsets_data.rs linguist-generated
 *.bin binary
+*.patch -text

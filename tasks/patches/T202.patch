@@ -1,0 +1,147 @@
+diff --git a/crates/bd-r65c02/src/exec.rs b/crates/bd-r65c02/src/exec.rs
+index 15c35f1..565fb30 100644
+--- a/crates/bd-r65c02/src/exec.rs
++++ b/crates/bd-r65c02/src/exec.rs
+@@ -65,7 +65,8 @@ impl R65c02 {
+         let op = self.fetch8(bus);
+         let base = u32::from(BASE_CYCLES[usize::from(op)]);
+         let extra = crate::ops_load::try_op(self, bus, op)
+-            .or_else(|| crate::ops_alu::try_op(self, bus, op));
++            .or_else(|| crate::ops_alu::try_op(self, bus, op))
++            .or_else(|| crate::ops_rmw::try_op(self, bus, op));
+         base + extra.unwrap_or(0)
+     }
+ }
+diff --git a/crates/bd-r65c02/src/lib.rs b/crates/bd-r65c02/src/lib.rs
+index 5494f11..dd976fe 100644
+--- a/crates/bd-r65c02/src/lib.rs
++++ b/crates/bd-r65c02/src/lib.rs
+@@ -12,6 +12,7 @@ pub(crate) mod alu;
+ pub mod exec;
+ pub(crate) mod ops_alu;
+ pub(crate) mod ops_load;
++pub(crate) mod ops_rmw;
+ #[cfg(test)]
+ mod testutil;
+ 
+diff --git a/crates/bd-r65c02/src/ops_rmw.rs b/crates/bd-r65c02/src/ops_rmw.rs
+new file mode 100644
+index 0000000..fff190b
+--- /dev/null
++++ b/crates/bd-r65c02/src/ops_rmw.rs
+@@ -0,0 +1,56 @@
++//! ASL, LSR, ROL, ROR, INC, DEC (accumulateur et mémoire), TSB, TRB, RMBn, SMBn.
++use crate::addressing::ea;
++use crate::alu::set_nz;
++use crate::bus::Bus;
++use crate::regs::{R65c02, P_C, P_Z};
++use crate::tables::{Mode, OPS};
++
++/// Calcule la nouvelle valeur et met à jour les drapeaux.
++fn apply(c: &mut R65c02, name: &str, op: u8, v: u8) -> u8 {
++    let cin = c.p & P_C;
++    let (r, cout) = match name {
++        "asl" => (v << 1, v >> 7),
++        "lsr" => (v >> 1, v & 1),
++        "rol" => ((v << 1) | cin, v >> 7),
++        "ror" => ((v >> 1) | (cin << 7), v & 1),
++        "inc" => (v.wrapping_add(1), 2),
++        "dec" => (v.wrapping_sub(1), 2),
++        "tsb" | "trb" => {
++            c.p &= !P_Z;
++            if c.a & v == 0 {
++                c.p |= P_Z;
++            }
++            let r = if name == "tsb" { v | c.a } else { v & !c.a };
++            return r;
++        }
++        _ => {
++            let bit = 1u8 << ((op >> 4) & 7);
++            return if name == "smb" { v | bit } else { v & !bit };
++        }
++    };
++    if cout != 2 {
++        c.p = (c.p & !P_C) | cout;
++    }
++    set_nz(c, r);
++    r
++}
++
++pub(crate) fn try_op<B: Bus>(c: &mut R65c02, bus: &mut B, op: u8) -> Option<u32> {
++    let (name, mode) = OPS[usize::from(op)];
++    if !matches!(
++        name,
++        "asl" | "lsr" | "rol" | "ror" | "inc" | "dec" | "tsb" | "trb" | "rmb" | "smb"
++    ) {
++        return None;
++    }
++    if mode == Mode::Acc {
++        c.a = apply(c, name, op, c.a);
++        return Some(0);
++    }
++    let (a, cross) = ea(c, bus, mode);
++    let v = bus.read(a);
++    let r = apply(c, name, op, v);
++    bus.write(a, r);
++    let shift = matches!(name, "asl" | "lsr" | "rol" | "ror");
++    Some(if shift && mode == Mode::Abx { cross } else { 0 })
++}
+diff --git a/crates/bd-r65c02/tests/t202.rs b/crates/bd-r65c02/tests/t202.rs
+new file mode 100644
+index 0000000..d62ec9a
+--- /dev/null
++++ b/crates/bd-r65c02/tests/t202.rs
+@@ -0,0 +1,36 @@
++mod unit;
++use unit::*;
++
++#[test]
++fn shifts() {
++    let (c, _, n) = run(&[0x0A], |c, _| c.a = 0x81);
++    assert_eq!((c.a, c.p & (C | N), n), (0x02, C, 2));
++    let (c, _, _) = run(&[0x6A], |c, _| (c.a, c.p) = (0x01, C));
++    assert_eq!((c.a, c.p & (C | N)), (0x80, C | N));
++    let (_, m, n) = run(&[0x1E, 0xFF, 0x10], |c, m| (c.x, m.0[0x1100]) = (1, 0x40));
++    assert_eq!((m.0[0x1100], n), (0x80, 7));
++    let (_, _, n) = run(&[0x1E, 0xFF, 0x10], |c, _| c.x = 0);
++    assert_eq!(n, 6);
++}
++
++#[test]
++fn inc_dec() {
++    let (_, _, n) = run(&[0xFE, 0xFF, 0x10], |c, _| c.x = 1);
++    assert_eq!(n, 7);
++    let (_, _, n) = run(&[0xFE, 0xFF, 0x10], |c, _| c.x = 0);
++    assert_eq!(n, 7);
++    let (c, _, _) = run(&[0x1A], |c, _| c.a = 0xFF);
++    assert_eq!((c.a, c.p & Z), (0, Z));
++}
++
++#[test]
++fn tsb_trb_rmb_smb() {
++    let (c, m, n) = run(&[0x04, 0x10], |c, m| (c.a, m.0[0x10]) = (0x0F, 0xF0));
++    assert_eq!((m.0[0x10], c.p & Z, n), (0xFF, Z, 5));
++    let (c, m, _) = run(&[0x14, 0x10], |c, m| (c.a, m.0[0x10]) = (0x30, 0xF0));
++    assert_eq!((m.0[0x10], c.p & Z), (0xC0, 0));
++    let (_, m, n) = run(&[0x37, 0x20], |_, m| m.0[0x20] = 0xFF);
++    assert_eq!((m.0[0x20], n), (0xF7, 5));
++    let (_, m, _) = run(&[0x87, 0x20], |_, _| {});
++    assert_eq!(m.0[0x20], 0x01);
++}
+diff --git a/crates/bd-r65c02/tests/v_t202.rs b/crates/bd-r65c02/tests/v_t202.rs
+new file mode 100644
+index 0000000..b5ffebd
+--- /dev/null
++++ b/crates/bd-r65c02/tests/v_t202.rs
+@@ -0,0 +1,11 @@
++mod common;
++
++#[test]
++fn vectors() {
++    common::run_opcodes(&[
++        "0a", "06", "16", "0e", "1e", "4a", "46", "56", "4e", "5e", "2a", "26", "36", "2e", "3e",
++        "6a", "66", "76", "6e", "7e", "1a", "e6", "f6", "ee", "fe", "3a", "c6", "d6", "ce", "de",
++        "04", "0c", "14", "1c", "07", "17", "27", "37", "47", "57", "67", "77", "87", "97", "a7",
++        "b7", "c7", "d7", "e7", "f7",
++    ]);
++}

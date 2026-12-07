@@ -1,0 +1,191 @@
+diff --git a/crates/bd-r65c02/src/addressing.rs b/crates/bd-r65c02/src/addressing.rs
+index a47af3f..b175117 100644
+--- a/crates/bd-r65c02/src/addressing.rs
++++ b/crates/bd-r65c02/src/addressing.rs
+@@ -1,4 +1,4 @@
+-//! Adresse effective (spec 10 §Modes d'adressage). Ind, Iax, Rel, Zpb : T204.
++//! Adresse effective (spec 10 §Modes d'adressage). Rel et Zpb : lus par ops_branch.
+ use crate::bus::Bus;
+ use crate::regs::R65c02;
+ use crate::tables::Mode;
+@@ -47,7 +47,15 @@ pub(crate) fn ea<B: Bus>(c: &mut R65c02, bus: &mut B, mode: Mode) -> (u16, u32)
+             let b = zp_ptr(bus, z);
+             indexed(b, c.y)
+         }
+-        Mode::Imp | Mode::Acc | Mode::Ind | Mode::Iax | Mode::Rel | Mode::Zpb => (0, 0),
++        Mode::Ind => {
++            let p = c.fetch16(bus);
++            (R65c02::read16(bus, p), 0)
++        }
++        Mode::Iax => {
++            let p = c.fetch16(bus).wrapping_add(u16::from(c.x));
++            (R65c02::read16(bus, p), 0)
++        }
++        Mode::Imp | Mode::Acc | Mode::Rel | Mode::Zpb => (0, 0),
+     }
+ }
+ 
+diff --git a/crates/bd-r65c02/src/exec.rs b/crates/bd-r65c02/src/exec.rs
+index 66ddc09..1c428e5 100644
+--- a/crates/bd-r65c02/src/exec.rs
++++ b/crates/bd-r65c02/src/exec.rs
+@@ -65,7 +65,8 @@ impl R65c02 {
+         let extra = crate::ops_load::try_op(self, bus, op)
+             .or_else(|| crate::ops_alu::try_op(self, bus, op))
+             .or_else(|| crate::ops_rmw::try_op(self, bus, op))
+-            .or_else(|| crate::ops_misc::try_op(self, bus, op));
++            .or_else(|| crate::ops_misc::try_op(self, bus, op))
++            .or_else(|| crate::ops_branch::try_op(self, bus, op));
+         base + extra.unwrap_or(0)
+     }
+ }
+diff --git a/crates/bd-r65c02/src/lib.rs b/crates/bd-r65c02/src/lib.rs
+index a6c6d6a..80d4850 100644
+--- a/crates/bd-r65c02/src/lib.rs
++++ b/crates/bd-r65c02/src/lib.rs
+@@ -11,6 +11,7 @@ pub(crate) mod addressing;
+ pub(crate) mod alu;
+ pub mod exec;
+ pub(crate) mod ops_alu;
++pub(crate) mod ops_branch;
+ pub(crate) mod ops_load;
+ pub(crate) mod ops_misc;
+ pub(crate) mod ops_rmw;
+diff --git a/crates/bd-r65c02/src/ops_branch.rs b/crates/bd-r65c02/src/ops_branch.rs
+new file mode 100644
+index 0000000..a119d42
+--- /dev/null
++++ b/crates/bd-r65c02/src/ops_branch.rs
+@@ -0,0 +1,69 @@
++//! Bcc, BRA, BBR/BBS, JMP, JSR, RTS.
++use crate::addressing::ea;
++use crate::bus::Bus;
++use crate::regs::{R65c02, P_C, P_N, P_V, P_Z};
++use crate::tables::OPS;
++
++/// Saut relatif depuis `c.pc` : rend les cycles de plus (pris +1, page franchie +1).
++fn branch(c: &mut R65c02, disp: u8, taken: bool) -> u32 {
++    if !taken {
++        return 0;
++    }
++    let next = c.pc;
++    c.pc = next.wrapping_add(disp as i8 as u16);
++    1 + u32::from((next & 0xFF00) != (c.pc & 0xFF00))
++}
++
++fn condition(c: &R65c02, name: &str) -> bool {
++    let set = |f: u8| c.p & f != 0;
++    match name {
++        "bpl" => !set(P_N),
++        "bmi" => set(P_N),
++        "bvc" => !set(P_V),
++        "bvs" => set(P_V),
++        "bcc" => !set(P_C),
++        "bcs" => set(P_C),
++        "bne" => !set(P_Z),
++        "beq" => set(P_Z),
++        _ => true, // bra
++    }
++}
++
++pub(crate) fn try_op<B: Bus>(c: &mut R65c02, bus: &mut B, op: u8) -> Option<u32> {
++    let (name, mode) = OPS[usize::from(op)];
++    match name {
++        "bpl" | "bmi" | "bvc" | "bvs" | "bcc" | "bcs" | "bne" | "beq" | "bra" => {
++            let d = c.fetch8(bus);
++            let t = condition(c, name);
++            // BRA : le cycle « pris » est déjà dans BASE_CYCLES
++            Some(branch(c, d, t) - u32::from(name == "bra"))
++        }
++        "bbr" | "bbs" => {
++            let zp = c.fetch8(bus);
++            let m = bus.read(u16::from(zp));
++            let d = c.fetch8(bus);
++            let bit_set = m & (1 << ((op >> 4) & 7)) != 0;
++            Some(branch(c, d, bit_set == (name == "bbs")))
++        }
++        "jmp" => {
++            c.pc = ea(c, bus, mode).0;
++            Some(0)
++        }
++        "jsr" => {
++            let lo = c.fetch8(bus);
++            let ret = c.pc; // adresse du dernier octet de JSR
++            c.push8(bus, (ret >> 8) as u8);
++            c.push8(bus, ret as u8);
++            let hi = c.fetch8(bus);
++            c.pc = (u16::from(hi) << 8) | u16::from(lo);
++            Some(0)
++        }
++        "rts" => {
++            let lo = u16::from(c.pull8(bus));
++            let hi = u16::from(c.pull8(bus));
++            c.pc = ((hi << 8) | lo).wrapping_add(1);
++            Some(0)
++        }
++        _ => None,
++    }
++}
+diff --git a/crates/bd-r65c02/tests/t204.rs b/crates/bd-r65c02/tests/t204.rs
+new file mode 100644
+index 0000000..5618ea0
+--- /dev/null
++++ b/crates/bd-r65c02/tests/t204.rs
+@@ -0,0 +1,42 @@
++mod unit;
++use unit::*;
++
++#[test]
++fn branches() {
++    let (c, _, n) = run(&[0xD0, 0x10], |_, _| {});
++    assert_eq!((c.pc, n), (0x0212, 3));
++    let (c, _, n) = run_at(0x02F0, &[0xD0, 0x7F], |_, _| {});
++    assert_eq!((c.pc, n), (0x0371, 4));
++    let (c, _, n) = run(&[0xD0, 0x10], |c, _| c.p = Z);
++    assert_eq!((c.pc, n), (0x0202, 2));
++    let (c, _, n) = run(&[0x80, 0xFE], |_, _| {});
++    assert_eq!((c.pc, n), (0x0200, 3));
++}
++
++#[test]
++fn bbr_bbs() {
++    let (c, _, n) = run_at(0x0300, &[0x0F, 0x10, 0x05], |_, m| m.0[0x10] = 0xFE);
++    assert_eq!((c.pc, n), (0x0308, 6));
++    let (c, _, n) = run_at(0x0300, &[0x8F, 0x10, 0x05], |_, m| m.0[0x10] = 0xFE);
++    assert_eq!((c.pc, n), (0x0303, 5));
++}
++
++#[test]
++fn jumps() {
++    let (c, _, n) = run(&[0x6C, 0xFF, 0x10], |_, m| {
++        (m.0[0x10FF], m.0[0x1100]) = (0x34, 0x12)
++    });
++    assert_eq!((c.pc, n), (0x1234, 6));
++    let (c, _, _) = run(&[0x7C, 0x00, 0x20], |c, m| {
++        (c.x, m.0[0x2002], m.0[0x2003]) = (2, 0, 0x40)
++    });
++    assert_eq!(c.pc, 0x4000);
++    let (mut c, mut m, n) = run(&[0x20, 0x00, 0x30], |c, _| c.s = 0xFF);
++    assert_eq!(
++        (m.0[0x1FF], m.0[0x1FE], c.s, c.pc, n),
++        (0x02, 0x02, 0xFD, 0x3000, 6)
++    );
++    m.0[0x3000] = 0x60;
++    let n = c.step(&mut m);
++    assert_eq!((c.pc, c.s, n), (0x0203, 0xFF, 6));
++}
+diff --git a/crates/bd-r65c02/tests/v_t204.rs b/crates/bd-r65c02/tests/v_t204.rs
+new file mode 100644
+index 0000000..5e3d1dd
+--- /dev/null
++++ b/crates/bd-r65c02/tests/v_t204.rs
+@@ -0,0 +1,9 @@
++mod common;
++
++#[test]
++fn vectors() {
++    common::run_opcodes(&[
++        "10", "30", "50", "70", "90", "b0", "d0", "f0", "80", "0f", "1f", "2f", "3f", "4f", "5f",
++        "6f", "7f", "8f", "9f", "af", "bf", "cf", "df", "ef", "ff", "4c", "6c", "7c", "20", "60",
++    ]);
++}

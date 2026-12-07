@@ -1,0 +1,1211 @@
+diff --git a/crates/bd-oki/Cargo.toml b/crates/bd-oki/Cargo.toml
+index 382ecd4..2144b78 100644
+--- a/crates/bd-oki/Cargo.toml
++++ b/crates/bd-oki/Cargo.toml
+@@ -6,3 +6,7 @@ license-file.workspace = true
+ 
+ [dependencies]
+ serde = { workspace = true }
++
++[features]
++default = ["serde"]
++serde = []
+diff --git a/crates/bd-oki/src/adpcm.rs b/crates/bd-oki/src/adpcm.rs
+new file mode 100644
+index 0000000..66792e6
+--- /dev/null
++++ b/crates/bd-oki/src/adpcm.rs
+@@ -0,0 +1,87 @@
++// license:BSD-3-Clause
++// copyright-holders: Andrew Gardner, Aaron Giles
++// Ported from ref/mame-sound/okiadpcm.cpp (lines 30-145)
++
++//! OKI ADPCM state machine. spec: docs/spec/03 §OKI
++
++use crate::tables::{DIFF_LOOKUP, INDEX_SHIFT};
++
++/// Internal ADPCM state for OKI MSM6295-compatible chips.
++#[derive(Clone, Debug)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct OkiAdpcmState {
++    pub signal: i32,
++    pub step: i32,
++    pub loop_signal: i32,
++    pub loop_step: i32,
++    pub saved: bool,
++}
++
++impl OkiAdpcmState {
++    /// Create a new ADPCM state (tables are precomputed in tables.rs).
++    pub fn new() -> Self {
++        let mut s = Self {
++            signal: 0,
++            step: 0,
++            loop_signal: 0,
++            loop_step: 0,
++            saved: false,
++        };
++        s.reset();
++        s
++    }
++
++    /// Reset the ADPCM state.
++    pub fn reset(&mut self) {
++        // reset the signal/step
++        self.signal = 0;
++        self.loop_signal = 0;
++        self.step = 0;
++        self.loop_step = 0;
++        self.saved = false;
++    }
++
++    /// Decode a single nibble and update ADPCM output.
++    pub fn clock(&mut self, nibble: u8) -> i16 {
++        // update the signal using precomputed table
++        let idx = (self.step * 16 + (nibble & 0xF) as i32) as usize;
++        self.signal += DIFF_LOOKUP[idx];
++
++        // clamp to the maximum
++        self.signal = self.signal.clamp(-2048, 2047);
++
++        // adjust the step size and clamp
++        let shift_idx = (nibble & 0x7) as usize;
++        self.step += INDEX_SHIFT[shift_idx];
++        self.step = self.step.clamp(0, 48);
++
++        // return the signal
++        self.signal as i16
++    }
++
++    /// Get current output.
++    pub fn output(&self) -> i16 {
++        self.signal as i16
++    }
++
++    /// Save current ADPCM state to buffer (for looping).
++    pub fn save(&mut self) {
++        if !self.saved {
++            self.loop_signal = self.signal;
++            self.loop_step = self.step;
++            self.saved = true;
++        }
++    }
++
++    /// Restore previous ADPCM state from buffer.
++    pub fn restore(&mut self) {
++        self.signal = self.loop_signal;
++        self.step = self.loop_step;
++    }
++}
++
++impl Default for OkiAdpcmState {
++    fn default() -> Self {
++        Self::new()
++    }
++}
+diff --git a/crates/bd-oki/src/lib.rs b/crates/bd-oki/src/lib.rs
+index 1746f1b..5c5216f 100644
+--- a/crates/bd-oki/src/lib.rs
++++ b/crates/bd-oki/src/lib.rs
+@@ -1,2 +1,23 @@
+-//! bd-oki : OKI M6295 (repris de cps-oki, PuceArcade_CPS1). spec: docs/spec/03-audio.md. Carte T400.
++//! bd-oki — copy of cps-oki (PuceArcade_CPS1): OKI MSM6295 ADPCM emulation (4 voices). spec: docs/spec/03-audio.md
+ #![forbid(unsafe_code)]
++
++#[rustfmt::skip]
++pub mod tables;
++pub mod adpcm;
++pub mod okim6295;
++
++pub use adpcm::OkiAdpcmState;
++pub use okim6295::{OkiVoice, Okim6295, OKIM6295_VOICES};
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn dec0_wiring() {
++        let mut oki = Okim6295::new(vec![0; 0x40000]);
++        oki.set_pin7(true);
++        assert_eq!(oki.divisor(), 132);
++        assert_eq!(oki.read(), 0xF0);
++    }
++}
+diff --git a/crates/bd-oki/src/okim6295.rs b/crates/bd-oki/src/okim6295.rs
+new file mode 100644
+index 0000000..7326910
+--- /dev/null
++++ b/crates/bd-oki/src/okim6295.rs
+@@ -0,0 +1,407 @@
++// license:BSD-3-Clause
++// copyright-holders: Mirko Buffoni, Aaron Giles
++// Ported from ref/mame-sound/okim6295.cpp (lines 55-80, 136-361)
++
++//! OKI MSM6295 ADPCM sound chip emulation. spec: docs/spec/03 §OKI
++
++use crate::adpcm::OkiAdpcmState;
++
++/// Number of voices on the MSM6295.
++pub const OKIM6295_VOICES: usize = 4;
++
++/// Volume lookup table numerators (× 0x20). spec: docs/spec/03 §OKI l.59-77
++pub const VOLUME_NUM: [i32; 16] = [
++    0x20, 0x16, 0x10, 0x0B, 0x08, 0x06, 0x04, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++];
++
++/// A single voice channel on the MSM6295.
++#[derive(Clone, Debug)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct OkiVoice {
++    pub playing: bool,
++    pub base_offset: u32,
++    pub sample: u32,
++    pub count: u32,
++    pub volume: i32,
++    pub adpcm: OkiAdpcmState,
++}
++
++impl OkiVoice {
++    fn new() -> Self {
++        Self {
++            playing: false,
++            base_offset: 0,
++            sample: 0,
++            count: 0,
++            volume: 0,
++            adpcm: OkiAdpcmState::new(),
++        }
++    }
++}
++
++/// OKI MSM6295 ADPCM sound chip.
++#[derive(Clone, Debug)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub struct Okim6295 {
++    pub voices: [OkiVoice; 4],
++    pub command: i32,
++    pub pin7: bool,
++    /// ROM ADPCM : non sérialisée (load_state la conserve).
++    #[cfg_attr(feature = "serde", serde(skip))]
++    pub rom: Vec<u8>,
++    /// Débogueur : sortie de chaque voix au dernier échantillon (0 si muette).
++    #[cfg_attr(feature = "serde", serde(skip))]
++    pub voice_out: [i32; OKIM6295_VOICES],
++    /// Débogueur : voix exclues de la somme (bit n = voix n ; 0 = son normal).
++    #[cfg_attr(feature = "serde", serde(skip))]
++    pub mute: u8,
++}
++
++impl Okim6295 {
++    /// Create a new MSM6295 chip with the given ROM.
++    pub fn new(rom: Vec<u8>) -> Self {
++        let voices = core::array::from_fn(|_| OkiVoice::new());
++        Self {
++            voices,
++            command: -1,
++            pin7: true,
++            rom,
++            voice_out: [0; OKIM6295_VOICES],
++            mute: 0,
++        }
++    }
++
++    /// Reset the chip (stop all voices). spec: docs/spec/03 §OKI l.143-148
++    pub fn reset(&mut self) {
++        for v in self.voices.iter_mut() {
++            v.playing = false;
++        }
++    }
++
++    /// Read the status register. Returns 0xF0 | bits of active voices. spec: docs/spec/03 §OKI l.214-225
++    pub fn read(&self) -> u8 {
++        let mut result: u8 = 0xF0;
++        for (i, v) in self.voices.iter().enumerate() {
++            if v.playing {
++                result |= 1 << i;
++            }
++        }
++        result
++    }
++
++    /// Set pin 7 state (affects clock divisor). spec: docs/spec/03 §OKI l.202-207
++    pub fn set_pin7(&mut self, high: bool) {
++        self.pin7 = high;
++    }
++
++    /// Get the clock divisor based on pin 7 state. spec: docs/spec/03 §OKI l.120, l.168
++    pub fn divisor(&self) -> u64 {
++        if self.pin7 {
++            132
++        } else {
++            165
++        }
++    }
++
++    /// Write to the command register. spec: docs/spec/03 §OKI l.235-313
++    pub fn write(&mut self, command: u8) {
++        // If a command is pending, process the second half
++        if self.command != -1 {
++            let mut voicemask = (command >> 4) as i32;
++
++            for voicenum in 0..OKIM6295_VOICES {
++                if (voicemask & 1) == 1 {
++                    // Read ROM data before borrowing voice mutably
++                    let base = (self.command * 8) as u32;
++
++                    let start = ((self.read_byte(base) as u32) << 16)
++                        | ((self.read_byte(base + 1) as u32) << 8)
++                        | (self.read_byte(base + 2) as u32);
++                    let start = start & 0x3FFFF;
++
++                    let stop = ((self.read_byte(base + 3) as u32) << 16)
++                        | ((self.read_byte(base + 4) as u32) << 8)
++                        | (self.read_byte(base + 5) as u32);
++                    let stop = stop & 0x3FFFF;
++
++                    // Now borrow voice mutably
++                    if !self.voices[voicenum].playing && start < stop {
++                        self.voices[voicenum].playing = true;
++                        self.voices[voicenum].base_offset = start;
++                        self.voices[voicenum].sample = 0;
++                        self.voices[voicenum].count = 2 * (stop - start + 1);
++                        self.voices[voicenum].adpcm.reset();
++                        let vol_idx = (command & 0x0F) as usize;
++                        self.voices[voicenum].volume = VOLUME_NUM[vol_idx];
++                    }
++                }
++                voicemask >>= 1;
++            }
++
++            // Reset the command
++            self.command = -1;
++        } else if (command & 0x80) == 0x80 {
++            // Start of a command: remember sample number
++            self.command = (command & 0x7F) as i32;
++        } else {
++            // Silence command: stop voices specified in bits 3-6
++            let mut voicemask = (command >> 3) as i32;
++
++            for voicenum in 0..OKIM6295_VOICES {
++                if (voicemask & 1) == 1 {
++                    self.voices[voicenum].playing = false;
++                }
++                voicemask >>= 1;
++            }
++        }
++    }
++
++    /// Read a byte from ROM with address masking. spec: docs/spec/03 §OKI l.256-264
++    fn read_byte(&self, addr: u32) -> u8 {
++        let masked = (addr & 0x3FFFF) as usize;
++        if masked < self.rom.len() {
++            self.rom[masked]
++        } else {
++            0
++        }
++    }
++
++    /// Generate one sample: sum of all active voices. spec: docs/spec/03 §OKI l.178-183, l.338-361
++    pub fn generate(&mut self) -> i32 {
++        let mut total = 0;
++
++        for voicenum in 0..OKIM6295_VOICES {
++            self.voice_out[voicenum] = 0;
++            if !self.voices[voicenum].playing {
++                continue;
++            }
++
++            // Fetch the next sample byte, extract nibble (high first)
++            let addr = self.voices[voicenum].base_offset + self.voices[voicenum].sample / 2;
++            let byte = self.read_byte(addr);
++            let shift = ((self.voices[voicenum].sample & 1) << 2) ^ 4;
++            let nibble = (byte >> shift) & 0x0F;
++
++            // Decode ADPCM and scale by volume
++            let decoded = self.voices[voicenum].adpcm.clock(nibble);
++            let out = decoded as i32 * self.voices[voicenum].volume;
++            self.voice_out[voicenum] = out;
++            if self.mute & (1 << voicenum) == 0 {
++                total += out;
++            }
++
++            // Advance sample counter, stop when done
++            if self.voices[voicenum].sample + 1 >= self.voices[voicenum].count {
++                self.voices[voicenum].playing = false;
++            } else {
++                self.voices[voicenum].sample += 1;
++            }
++        }
++
++        total
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn test_new_defaults() {
++        let chip = Okim6295::new(vec![0u8; 0x40000]);
++        assert_eq!(chip.command, -1);
++        assert!(chip.pin7);
++        for v in chip.voices.iter() {
++            assert!(!v.playing);
++        }
++    }
++
++    #[test]
++    fn test_write_start_voice() {
++        // ROM with sample entry at index 1 (offset 8): start=0x400, stop=0x480
++        let mut rom = vec![0u8; 0x40000];
++        rom[8] = 0x00; // start high byte
++        rom[9] = 0x04; // start mid byte (0x400)
++        rom[10] = 0x00; // start low byte
++        rom[11] = 0x00; // stop high byte
++        rom[12] = 0x04; // stop mid byte (0x480)
++        rom[13] = 0x80; // stop low byte
++
++        let mut chip = Okim6295::new(rom);
++
++        // Send start command: sample number 1, voice 0, volume 0
++        chip.write(0x81); // bit7=1, sample num = 1
++        chip.write(0x10); // voice mask = 1 (voice 0), volume = 0
++
++        assert_eq!(chip.read(), 0xF1); // Voice 0 playing
++        assert!(chip.voices[0].playing);
++        assert_eq!(chip.voices[0].base_offset, 0x400);
++        assert_eq!(chip.voices[0].count, 2 * (0x480 - 0x400 + 1)); // 258
++    }
++
++    #[test]
++    fn test_write_volume() {
++        let mut rom = vec![0u8; 0x40000];
++        rom[8] = 0x00;
++        rom[9] = 0x04;
++        rom[10] = 0x00;
++        rom[11] = 0x00;
++        rom[12] = 0x04;
++        rom[13] = 0x80;
++
++        let mut chip = Okim6295::new(rom);
++
++        // Volume index 8 -> VOLUME_NUM[8] = 0x02
++        chip.write(0x81);
++        chip.write(0x18); // voice 0, volume index 8
++
++        assert_eq!(chip.voices[0].volume, 0x02);
++    }
++
++    #[test]
++    fn test_write_stop_voice() {
++        let mut rom = vec![0u8; 0x40000];
++        rom[8] = 0x00;
++        rom[9] = 0x04;
++        rom[10] = 0x00;
++        rom[11] = 0x00;
++        rom[12] = 0x04;
++        rom[13] = 0x80;
++
++        let mut chip = Okim6295::new(rom);
++
++        // Start voice 0
++        chip.write(0x81);
++        chip.write(0x10);
++        assert!(chip.voices[0].playing);
++
++        // Stop voice 0 (silence command, bit 3 = voice 0)
++        chip.write(0x08);
++        assert!(!chip.voices[0].playing);
++    }
++
++    #[test]
++    fn test_write_ignored_on_busy_voice() {
++        let mut rom = vec![0u8; 0x40000];
++        rom[8] = 0x00;
++        rom[9] = 0x04;
++        rom[10] = 0x00;
++        rom[11] = 0x00;
++        rom[12] = 0x04;
++        rom[13] = 0x80;
++
++        let mut chip = Okim6295::new(rom);
++
++        // Start voice 0
++        chip.write(0x81);
++        chip.write(0x10);
++        assert!(chip.voices[0].playing);
++
++        // Try to start again - should be ignored (voice busy)
++        let original_sample = chip.voices[0].sample;
++        chip.write(0x81);
++        chip.write(0x10);
++        assert_eq!(chip.voices[0].sample, original_sample); // Still at same position
++    }
++
++    #[test]
++    fn test_write_ignored_start_ge_stop() {
++        let mut rom = vec![0u8; 0x40000];
++        rom[8] = 0x00;
++        rom[9] = 0x05; // start = 0x500
++        rom[10] = 0x00;
++        rom[11] = 0x00;
++        rom[12] = 0x04; // stop = 0x480 (start > stop)
++        rom[13] = 0x80;
++
++        let mut chip = Okim6295::new(rom);
++
++        chip.write(0x81);
++        chip.write(0x10);
++        assert!(!chip.voices[0].playing); // Ignored because start >= stop
++    }
++
++    #[test]
++    fn test_generate_stops_after_count() {
++        let mut rom = vec![0u8; 0x40000];
++        rom[8] = 0x00; // start high byte
++        rom[9] = 0x04; // start mid byte (0x400)
++        rom[10] = 0x00; // start low byte
++        rom[11] = 0x00; // stop high byte
++        rom[12] = 0x04; // stop mid byte (0x480)
++        rom[13] = 0x80; // stop low byte
++
++        let mut chip = Okim6295::new(rom);
++
++        // Start voice 0 with count = 2 * (0x480 - 0x400 + 1) = 258
++        chip.write(0x81);
++        chip.write(0x10);
++
++        assert_eq!(chip.read(), 0xF1); // Voice playing
++        assert_eq!(chip.voices[0].count, 258);
++
++        // Generate all samples - voice should stop after count is reached
++        for _ in 0..258 {
++            chip.generate();
++        }
++
++        assert!(!chip.voices[0].playing);
++        assert_eq!(chip.read(), 0xF0); // Voice stopped
++    }
++
++    #[test]
++    fn test_generate_no_voices() {
++        let mut chip = Okim6295::new(vec![0u8; 0x40000]);
++        assert_eq!(chip.generate(), 0);
++    }
++
++    #[test]
++    fn test_reset_stops_voices() {
++        let mut chip = Okim6295::new(vec![0u8; 0x40000]);
++        chip.voices[0].playing = true;
++        chip.voices[1].playing = true;
++        chip.reset();
++        for v in chip.voices.iter() {
++            assert!(!v.playing);
++        }
++    }
++
++    #[test]
++    fn test_read_status_no_voices() {
++        let chip = Okim6295::new(vec![0u8; 0x40000]);
++        assert_eq!(chip.read(), 0xF0);
++    }
++
++    #[test]
++    fn test_read_status_with_voices() {
++        let mut chip = Okim6295::new(vec![0u8; 0x40000]);
++        chip.voices[0].playing = true;
++        assert_eq!(chip.read(), 0xF1);
++        chip.voices[2].playing = true;
++        assert_eq!(chip.read(), 0xF5);
++    }
++
++    #[test]
++    fn test_divisor_pin7_high() {
++        let mut chip = Okim6295::new(vec![0u8; 0x40000]);
++        chip.set_pin7(true);
++        assert_eq!(chip.divisor(), 132);
++    }
++
++    #[test]
++    fn test_divisor_pin7_low() {
++        let mut chip = Okim6295::new(vec![0u8; 0x40000]);
++        chip.set_pin7(false);
++        assert_eq!(chip.divisor(), 165);
++    }
++
++    #[test]
++    fn test_read_byte_masking() {
++        let mut rom = vec![0u8; 0x40000];
++        rom[0x1234] = 0xAB;
++        let chip = Okim6295::new(rom);
++        assert_eq!(chip.read_byte(0x1234), 0xAB);
++        // Test masking beyond ROM size
++        assert_eq!(chip.read_byte(0x401234), 0xAB);
++    }
++}
+diff --git a/crates/bd-oki/src/tables.rs b/crates/bd-oki/src/tables.rs
+new file mode 100644
+index 0000000..980e8ed
+--- /dev/null
++++ b/crates/bd-oki/src/tables.rs
+@@ -0,0 +1,59 @@
++// Fichier GÉNÉRÉ par tools/gen_oki_tables.py — NE PAS MODIFIER À LA MAIN.
++// license:BSD-3-Clause (algorithme MAME okiadpcm.cpp, copyright-holders: Andrew Gardner, Aaron Giles)
++//! Table des différences ADPCM OKI (49 pas × 16 nibbles). spec: docs/spec/03 §OKI
++
++/// Décalage d'index de pas par nibble (bits 0-2) : okiadpcm.cpp `s_index_shift`.
++pub const INDEX_SHIFT: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
++
++/// `s_diff_lookup[step * 16 + nibble]`.
++pub const DIFF_LOOKUP: [i32; 784] = [
++    2, 6, 10, 14, 18, 22, 26, 30, -2, -6, -10, -14, -18, -22, -26, -30,
++    2, 6, 10, 14, 19, 23, 27, 31, -2, -6, -10, -14, -19, -23, -27, -31,
++    2, 6, 11, 15, 21, 25, 30, 34, -2, -6, -11, -15, -21, -25, -30, -34,
++    2, 7, 12, 17, 23, 28, 33, 38, -2, -7, -12, -17, -23, -28, -33, -38,
++    2, 7, 13, 18, 25, 30, 36, 41, -2, -7, -13, -18, -25, -30, -36, -41,
++    3, 9, 15, 21, 28, 34, 40, 46, -3, -9, -15, -21, -28, -34, -40, -46,
++    3, 10, 17, 24, 31, 38, 45, 52, -3, -10, -17, -24, -31, -38, -45, -52,
++    3, 10, 18, 25, 34, 41, 49, 56, -3, -10, -18, -25, -34, -41, -49, -56,
++    4, 12, 21, 29, 38, 46, 55, 63, -4, -12, -21, -29, -38, -46, -55, -63,
++    4, 13, 22, 31, 41, 50, 59, 68, -4, -13, -22, -31, -41, -50, -59, -68,
++    5, 15, 25, 35, 46, 56, 66, 76, -5, -15, -25, -35, -46, -56, -66, -76,
++    5, 16, 27, 38, 50, 61, 72, 83, -5, -16, -27, -38, -50, -61, -72, -83,
++    6, 18, 31, 43, 56, 68, 81, 93, -6, -18, -31, -43, -56, -68, -81, -93,
++    6, 19, 33, 46, 61, 74, 88, 101, -6, -19, -33, -46, -61, -74, -88, -101,
++    7, 22, 37, 52, 67, 82, 97, 112, -7, -22, -37, -52, -67, -82, -97, -112,
++    8, 24, 41, 57, 74, 90, 107, 123, -8, -24, -41, -57, -74, -90, -107, -123,
++    9, 27, 45, 63, 82, 100, 118, 136, -9, -27, -45, -63, -82, -100, -118, -136,
++    10, 30, 50, 70, 90, 110, 130, 150, -10, -30, -50, -70, -90, -110, -130, -150,
++    11, 33, 55, 77, 99, 121, 143, 165, -11, -33, -55, -77, -99, -121, -143, -165,
++    12, 36, 60, 84, 109, 133, 157, 181, -12, -36, -60, -84, -109, -133, -157, -181,
++    13, 39, 66, 92, 120, 146, 173, 199, -13, -39, -66, -92, -120, -146, -173, -199,
++    14, 43, 73, 102, 132, 161, 191, 220, -14, -43, -73, -102, -132, -161, -191, -220,
++    16, 48, 81, 113, 146, 178, 211, 243, -16, -48, -81, -113, -146, -178, -211, -243,
++    17, 52, 88, 123, 160, 195, 231, 266, -17, -52, -88, -123, -160, -195, -231, -266,
++    19, 58, 97, 136, 176, 215, 254, 293, -19, -58, -97, -136, -176, -215, -254, -293,
++    21, 64, 107, 150, 194, 237, 280, 323, -21, -64, -107, -150, -194, -237, -280, -323,
++    23, 70, 118, 165, 213, 260, 308, 355, -23, -70, -118, -165, -213, -260, -308, -355,
++    26, 78, 130, 182, 235, 287, 339, 391, -26, -78, -130, -182, -235, -287, -339, -391,
++    28, 85, 143, 200, 258, 315, 373, 430, -28, -85, -143, -200, -258, -315, -373, -430,
++    31, 94, 157, 220, 284, 347, 410, 473, -31, -94, -157, -220, -284, -347, -410, -473,
++    34, 103, 173, 242, 313, 382, 452, 521, -34, -103, -173, -242, -313, -382, -452, -521,
++    38, 114, 191, 267, 345, 421, 498, 574, -38, -114, -191, -267, -345, -421, -498, -574,
++    42, 126, 210, 294, 379, 463, 547, 631, -42, -126, -210, -294, -379, -463, -547, -631,
++    46, 138, 231, 323, 417, 509, 602, 694, -46, -138, -231, -323, -417, -509, -602, -694,
++    51, 153, 255, 357, 459, 561, 663, 765, -51, -153, -255, -357, -459, -561, -663, -765,
++    56, 168, 280, 392, 505, 617, 729, 841, -56, -168, -280, -392, -505, -617, -729, -841,
++    61, 184, 308, 431, 555, 678, 802, 925, -61, -184, -308, -431, -555, -678, -802, -925,
++    68, 204, 340, 476, 612, 748, 884, 1020, -68, -204, -340, -476, -612, -748, -884, -1020,
++    74, 223, 373, 522, 672, 821, 971, 1120, -74, -223, -373, -522, -672, -821, -971, -1120,
++    82, 246, 411, 575, 740, 904, 1069, 1233, -82, -246, -411, -575, -740, -904, -1069, -1233,
++    90, 271, 452, 633, 814, 995, 1176, 1357, -90, -271, -452, -633, -814, -995, -1176, -1357,
++    99, 298, 497, 696, 895, 1094, 1293, 1492, -99, -298, -497, -696, -895, -1094, -1293, -1492,
++    109, 328, 547, 766, 985, 1204, 1423, 1642, -109, -328, -547, -766, -985, -1204, -1423, -1642,
++    120, 360, 601, 841, 1083, 1323, 1564, 1804, -120, -360, -601, -841, -1083, -1323, -1564, -1804,
++    132, 397, 662, 927, 1192, 1457, 1722, 1987, -132, -397, -662, -927, -1192, -1457, -1722, -1987,
++    145, 436, 728, 1019, 1311, 1602, 1894, 2185, -145, -436, -728, -1019, -1311, -1602, -1894, -2185,
++    160, 480, 801, 1121, 1442, 1762, 2083, 2403, -160, -480, -801, -1121, -1442, -1762, -2083, -2403,
++    176, 528, 881, 1233, 1587, 1939, 2292, 2644, -176, -528, -881, -1233, -1587, -1939, -2292, -2644,
++    194, 582, 970, 1358, 1746, 2134, 2522, 2910, -194, -582, -970, -1358, -1746, -2134, -2522, -2910,
++];
+diff --git a/crates/bd-oki/tests/adpcm_tests.rs b/crates/bd-oki/tests/adpcm_tests.rs
+new file mode 100644
+index 0000000..25c931e
+--- /dev/null
++++ b/crates/bd-oki/tests/adpcm_tests.rs
+@@ -0,0 +1,96 @@
++//! OKI ADPCM state machine tests. spec: docs/spec/03 §OKI
++
++use bd_oki::tables::{DIFF_LOOKUP, INDEX_SHIFT};
++use bd_oki::OkiAdpcmState;
++
++#[test]
++fn diff_lookup_first_row() {
++    // First row (step 0) should be [2,6,10,14,18,22,26,30,-2,-6,...]
++    assert_eq!(&DIFF_LOOKUP[0..8], &[2, 6, 10, 14, 18, 22, 26, 30]);
++}
++
++#[test]
++fn diff_lookup_last_entry() {
++    // Last entry (step 48, nibble 7) should be 2910
++    assert_eq!(DIFF_LOOKUP[48 * 16 + 7], 2910);
++}
++
++#[test]
++fn index_shift_values() {
++    assert_eq!(&INDEX_SHIFT[..], &[-1, -1, -1, -1, 2, 4, 6, 8]);
++}
++
++#[test]
++fn adpcm_sequence_mame_measured() {
++    // Sequence of nibbles [7,7,7,0,8,15,3,12] from reset -> outputs [30,93,229,248,231,-12,230,-54]
++    let mut state = OkiAdpcmState::new();
++    let nibbles = [7u8, 7, 7, 0, 8, 15, 3, 12];
++    let expected = [30i16, 93, 229, 248, 231, -12, 230, -54];
++
++    for (nib, exp) in nibbles.iter().zip(expected.iter()) {
++        let out = state.clock(*nib);
++        assert_eq!(out, *exp, "nibble {} -> expected {}, got {}", nib, exp, out);
++    }
++}
++
++#[test]
++fn adpcm_clamp_negative() {
++    // 20 × nibble 15 should clamp to -2048
++    let mut state = OkiAdpcmState::new();
++    for _ in 0..20 {
++        state.clock(15);
++    }
++    assert_eq!(state.output(), -2048);
++}
++
++#[test]
++fn adpcm_clamp_positive() {
++    // 10 × nibble 7 should clamp to 2047
++    let mut state = OkiAdpcmState::new();
++    for _ in 0..10 {
++        state.clock(7);
++    }
++    assert_eq!(state.output(), 2047);
++}
++
++#[test]
++fn adpcm_save_restore() {
++    // save/restore should return signal and step
++    let mut state = OkiAdpcmState::new();
++
++    // Advance some
++    for nib in [7u8, 7, 7, 0] {
++        state.clock(nib);
++    }
++
++    let saved_signal = state.signal;
++    let saved_step = state.step;
++
++    state.save();
++
++    // Advance more
++    for nib in [8u8, 15, 3] {
++        state.clock(nib);
++    }
++
++    assert_ne!(state.signal, saved_signal);
++
++    // Restore
++    state.restore();
++    assert_eq!(state.signal, saved_signal);
++    assert_eq!(state.step, saved_step);
++}
++
++#[test]
++fn adpcm_reset() {
++    let mut state = OkiAdpcmState::new();
++    for nib in [7u8, 7, 7] {
++        state.clock(nib);
++    }
++    assert_ne!(state.signal, 0);
++
++    state.reset();
++    assert_eq!(state.signal, 0);
++    assert_eq!(state.step, 0);
++    assert!(!state.saved);
++}
+diff --git a/crates/bd-oki/tests/oracle.rs b/crates/bd-oki/tests/oracle.rs
+new file mode 100644
+index 0000000..94587e1
+--- /dev/null
++++ b/crates/bd-oki/tests/oracle.rs
+@@ -0,0 +1,483 @@
++// Oracle OKI MSM6295 : rejoue les 7 scénarios de tools/oki_golden.cpp et compare
++// aux vecteurs MAME dans tests-data/oki/. Format : 2000 échantillons i32 LE +
++// <nom>_status.bin (2000 octets). Convention : avant l'échantillon n on applique
++// les commandes planifiées "avant n", puis génération.
++
++use bd_oki::okim6295::Okim6295;
++use std::fs;
++use std::path::PathBuf;
++
++/// ROM oracle : rom(a) = (h ^ (h >> 15)) & 0xFF, h = a * 0x9E3779B1 (u32),
++/// SAUF la table des échantillons (a < 0x400).
++fn build_rom() -> Vec<u8> {
++    let mut rom = vec![0u8; 0x40000];
++
++    // Table d'échantillons : a < 0x400
++    for s in 1..=127 {
++        let start: u32 = 0x400 + (s as u32) * 0x100;
++        let stop: u32 = if s == 5 {
++            start
++        } else {
++            start + 0x7F + (s as u32)
++        };
++
++        // Octets 0-2 : start address (big-endian, masked to 18 bits)
++        rom[s * 8] = ((start >> 16) & 0xFF) as u8;
++        rom[s * 8 + 1] = ((start >> 8) & 0xFF) as u8;
++        rom[s * 8 + 2] = (start & 0xFF) as u8;
++
++        // Octets 3-5 : stop address
++        rom[s * 8 + 3] = ((stop >> 16) & 0xFF) as u8;
++        rom[s * 8 + 4] = ((stop >> 8) & 0xFF) as u8;
++        rom[s * 8 + 5] = (stop & 0xFF) as u8;
++
++        // Octets 6-7 : 0
++    }
++
++    // Hachage pour le reste de la ROM
++    for (a, byte) in rom.iter_mut().enumerate() {
++        if a < 0x400 {
++            continue;
++        }
++        let h: u32 = (a as u32).wrapping_mul(0x9E3779B1);
++        *byte = ((h ^ (h >> 15)) & 0xFF) as u8;
++    }
++
++    rom
++}
++
++/// Commande planifiée : avant l'échantillon `before`, écrire `val`.
++struct Cmd {
++    before: i32,
++    val: u8,
++}
++
++fn run_scenario(_name: &str, cmds: Vec<Cmd>) -> (Vec<i32>, Vec<u8>) {
++    let rom = build_rom();
++    let mut chip = Okim6295::new(rom);
++    let mut out = Vec::with_capacity(2000);
++    let mut st = Vec::with_capacity(2000);
++
++    let mut ci = 0;
++    for k in 1..=2000 {
++        // Appliquer les commandes planifiées "avant k"
++        while ci < cmds.len() && cmds[ci].before <= k {
++            chip.write(cmds[ci].val);
++            ci += 1;
++        }
++
++        out.push(chip.generate());
++        st.push(chip.read());
++    }
++
++    (out, st)
++}
++
++/// Resolve path relative to workspace root (two levels up from crate tests dir).
++fn resolve_path(name: &str) -> PathBuf {
++    // cargo test runs from crates/cps-oki, so go up two levels
++    let mut p = std::env::current_dir().expect("Cannot get cwd");
++    p.pop(); // crates/
++    p.pop(); // project root
++    p.join(name)
++}
++
++fn load_i32(path: &str) -> Vec<i32> {
++    let full_path = resolve_path(path);
++    let data =
++        fs::read(&full_path).unwrap_or_else(|_| panic!("Cannot read {}", full_path.display()));
++    assert_eq!(data.len(), 8000, "Expected 8000 bytes (2000 i32)");
++    let mut out = Vec::with_capacity(2000);
++    for i in 0..2000 {
++        let offset = i * 4;
++        let val = i32::from_le_bytes([
++            data[offset],
++            data[offset + 1],
++            data[offset + 2],
++            data[offset + 3],
++        ]);
++        out.push(val);
++    }
++    out
++}
++
++fn load_u8(path: &str) -> Vec<u8> {
++    let full_path = resolve_path(path);
++    let data =
++        fs::read(&full_path).unwrap_or_else(|_| panic!("Cannot read {}", full_path.display()));
++    assert_eq!(data.len(), 2000, "Expected 2000 bytes");
++    data
++}
++
++fn compare(name: &str, expected_out: &[i32], actual_out: &[i32]) -> bool {
++    if expected_out.len() != actual_out.len() {
++        println!(
++            "{}: length mismatch {} vs {}",
++            name,
++            expected_out.len(),
++            actual_out.len()
++        );
++        return false;
++    }
++
++    let mut mismatches = 0;
++    for (i, (e, a)) in expected_out.iter().zip(actual_out.iter()).enumerate() {
++        if e != a {
++            if mismatches < 5 {
++                println!("{}: sample {} expected {} got {}", name, i, e, a);
++            }
++            mismatches += 1;
++        }
++    }
++
++    if mismatches > 0 {
++        println!("{}: {} mismatches", name, mismatches);
++    }
++
++    mismatches == 0
++}
++
++fn compare_status(name: &str, expected: &[u8], actual: &[u8]) -> bool {
++    let mut mismatches = 0;
++    for (i, (e, a)) in expected.iter().zip(actual.iter()).enumerate() {
++        if e != a {
++            if mismatches < 5 {
++                println!(
++                    "{} status: sample {} expected {:02X} got {:02X}",
++                    name, i, e, a
++                );
++            }
++            mismatches += 1;
++        }
++    }
++
++    if mismatches > 0 {
++        println!("{} status: {} mismatches", name, mismatches);
++    }
++
++    mismatches == 0
++}
++
++fn test_scenario(name: &str, cmds: Vec<Cmd>) -> bool {
++    let (out, st) = run_scenario(name, cmds);
++
++    let base = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests-data/oki"));
++    let out_path = base.join(format!("{}.bin", name));
++    let st_path = base.join(format!("{}_status.bin", name));
++
++    let expected_out = load_i32(&out_path.to_string_lossy());
++    let expected_st = load_u8(&st_path.to_string_lossy());
++
++    let out_ok = compare(name, &expected_out, &out);
++    let st_ok = compare_status(name, &expected_st, &st);
++
++    if out_ok && st_ok {
++        println!("{}: PASS", name);
++    } else {
++        println!("{}: FAIL", name);
++    }
++
++    out_ok && st_ok
++}
++
++#[test]
++fn oracle_silence() {
++    assert!(test_scenario("silence", vec![]));
++}
++
++#[test]
++fn oracle_voice1() {
++    // Échantillon 1, voix 0, volume 0 dB (index 0)
++    let cmds = vec![
++        Cmd {
++            before: 1,
++            val: 0x81,
++        },
++        Cmd {
++            before: 1,
++            val: 0x10,
++        },
++    ];
++    assert!(test_scenario("voice1", cmds));
++}
++
++#[test]
++fn oracle_two_voices() {
++    // Échantillon 2 voix 1 vol 2 ; échantillon 3 voix 2 vol 4
++    let cmds = vec![
++        Cmd {
++            before: 1,
++            val: 0x82,
++        },
++        Cmd {
++            before: 1,
++            val: 0x22,
++        },
++        Cmd {
++            before: 50,
++            val: 0x83,
++        },
++        Cmd {
++            before: 50,
++            val: 0x44,
++        },
++    ];
++    assert!(test_scenario("two_voices", cmds));
++}
++
++#[test]
++fn oracle_stop() {
++    // Échantillon 4 voix 3 vol 0 ; arrêt voix 0 (0x08 = bit 3 -> voix 0)
++    let cmds = vec![
++        Cmd {
++            before: 1,
++            val: 0x84,
++        },
++        Cmd {
++            before: 1,
++            val: 0x80,
++        },
++        Cmd {
++            before: 100,
++            val: 0x08,
++        },
++    ];
++    assert!(test_scenario("stop", cmds));
++}
++
++#[test]
++fn oracle_busy_ignore() {
++    // 2e départ sur voix 0 occupée : ignoré
++    let cmds = vec![
++        Cmd {
++            before: 1,
++            val: 0x81,
++        },
++        Cmd {
++            before: 1,
++            val: 0x10,
++        },
++        Cmd {
++            before: 10,
++            val: 0x82,
++        },
++        Cmd {
++            before: 10,
++            val: 0x10,
++        },
++    ];
++    assert!(test_scenario("busy_ignore", cmds));
++}
++
++#[test]
++fn oracle_invalid() {
++    // Échantillon 5 : start == stop -> rien
++    let cmds = vec![
++        Cmd {
++            before: 1,
++            val: 0x85,
++        },
++        Cmd {
++            before: 1,
++            val: 0x10,
++        },
++    ];
++    assert!(test_scenario("invalid", cmds));
++}
++
++#[test]
++fn oracle_all4() {
++    // Toutes les voix, puis arrêt global à l'échantillon 300
++    let cmds = vec![
++        Cmd {
++            before: 1,
++            val: 0x81,
++        },
++        Cmd {
++            before: 1,
++            val: 0x10,
++        },
++        Cmd {
++            before: 1,
++            val: 0x86,
++        },
++        Cmd {
++            before: 1,
++            val: 0x21,
++        },
++        Cmd {
++            before: 1,
++            val: 0x87,
++        },
++        Cmd {
++            before: 1,
++            val: 0x43,
++        },
++        Cmd {
++            before: 1,
++            val: 0x88,
++        },
++        Cmd {
++            before: 1,
++            val: 0x88,
++        },
++        Cmd {
++            before: 300,
++            val: 0x78,
++        },
++    ];
++    assert!(test_scenario("all4", cmds));
++}
++
++#[test]
++fn oracle_all() {
++    // Exécute tous les scénarios et écrit metrics/oki.json
++    let scenarios = vec![
++        ("silence", vec![]),
++        (
++            "voice1",
++            vec![
++                Cmd {
++                    before: 1,
++                    val: 0x81,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x10,
++                },
++            ],
++        ),
++        (
++            "two_voices",
++            vec![
++                Cmd {
++                    before: 1,
++                    val: 0x82,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x22,
++                },
++                Cmd {
++                    before: 50,
++                    val: 0x83,
++                },
++                Cmd {
++                    before: 50,
++                    val: 0x44,
++                },
++            ],
++        ),
++        (
++            "stop",
++            vec![
++                Cmd {
++                    before: 1,
++                    val: 0x84,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x80,
++                },
++                Cmd {
++                    before: 100,
++                    val: 0x08,
++                },
++            ],
++        ),
++        (
++            "busy_ignore",
++            vec![
++                Cmd {
++                    before: 1,
++                    val: 0x81,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x10,
++                },
++                Cmd {
++                    before: 10,
++                    val: 0x82,
++                },
++                Cmd {
++                    before: 10,
++                    val: 0x10,
++                },
++            ],
++        ),
++        (
++            "invalid",
++            vec![
++                Cmd {
++                    before: 1,
++                    val: 0x85,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x10,
++                },
++            ],
++        ),
++        (
++            "all4",
++            vec![
++                Cmd {
++                    before: 1,
++                    val: 0x81,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x10,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x86,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x21,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x87,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x43,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x88,
++                },
++                Cmd {
++                    before: 1,
++                    val: 0x88,
++                },
++                Cmd {
++                    before: 300,
++                    val: 0x78,
++                },
++            ],
++        ),
++    ];
++
++    let mut pass = 0;
++    let mut fail = 0;
++
++    for (name, cmds) in scenarios {
++        if test_scenario(name, cmds) {
++            pass += 1;
++        } else {
++            fail += 1;
++        }
++    }
++
++    // Écrire metrics/oki.json
++    let json = format!(r#"{{"pass": {}, "fail": {}, "total": 7}}"#, pass, fail);
++    let metrics_path = resolve_path("metrics/oki.json");
++    fs::write(&metrics_path, &json).expect("Cannot write metrics/oki.json");
++    println!("Metrics written: {}", json);
++
++    assert_eq!(fail, 0, "{} scenarios failed", fail);
++}
+diff --git a/metrics/oki.json b/metrics/oki.json
+new file mode 100644
+index 0000000..470ed70
+--- /dev/null
++++ b/metrics/oki.json
+@@ -0,0 +1 @@
++{"pass": 7, "fail": 0, "total": 7}
+\ No newline at end of file

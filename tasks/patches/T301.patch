@@ -1,0 +1,165 @@
+diff --git a/crates/bd-mcs51/tests/dec0_protocol.rs b/crates/bd-mcs51/tests/dec0_protocol.rs
+new file mode 100644
+index 0000000..0b68645
+--- /dev/null
++++ b/crates/bd-mcs51/tests/dec0_protocol.rs
+@@ -0,0 +1,159 @@
++//! Protocole dec0 entre le 68000 et l'i8751 (spec 02 §Côté MCU), sur un programme 8051 synthétique.
++use bd_mcs51::{Mcs51, Mcs51Io};
++
++/// Câblage de spec 02 sans `Hw`.
++struct Dec0Io {
++    command: u16,
++    ret: u16,
++    ports: [u8; 4],
++    int1: bool,
++    irq5: bool,
++}
++
++impl Dec0Io {
++    fn new() -> Self {
++        Self {
++            command: 0,
++            ret: 0,
++            ports: [0xFF; 4],
++            int1: false,
++            irq5: false,
++        }
++    }
++}
++
++impl Mcs51Io for Dec0Io {
++    fn port_in(&mut self, port: usize) -> u8 {
++        if port != 0 {
++            return 0xFF;
++        }
++        let mut r = 0xFF;
++        if self.ports[2] & 0x10 == 0 {
++            r &= (self.command >> 8) as u8;
++        }
++        if self.ports[2] & 0x20 == 0 {
++            r &= self.command as u8;
++        }
++        r
++    }
++
++    fn port_out(&mut self, port: usize, value: u8) {
++        if port != 2 {
++            self.ports[port] = value;
++            return;
++        }
++        let old = self.ports[2];
++        let fell = |bit: u8| old & bit != 0 && value & bit == 0;
++        let rose = |bit: u8| old & bit == 0 && value & bit != 0;
++        if fell(0x04) {
++            self.irq5 = true;
++        }
++        if value & 0x08 == 0 {
++            self.int1 = false;
++        }
++        if rose(0x40) {
++            self.ret = (self.ret & 0xFF00) | u16::from(self.ports[0]);
++        }
++        if rose(0x80) {
++            self.ret = (self.ret & 0x00FF) | (u16::from(self.ports[0]) << 8);
++        }
++        self.ports[2] = value;
++    }
++
++    fn xdata_read(&mut self, _addr: u16) -> u8 {
++        0xFF
++    }
++
++    fn xdata_write(&mut self, _addr: u16, _value: u8) {}
++}
++
++fn program() -> Vec<u8> {
++    let mut rom = vec![0u8; 4096];
++    rom[0..3].copy_from_slice(&[0x02, 0x00, 0x30]);
++    let int1 = [
++        0x75, 0xA0, 0xE7, 0xE5, 0x80, 0xF4, 0xF5, 0x80, 0x75, 0xA0, 0x67, 0x75, 0xA0, 0xEF, 0x32,
++    ];
++    rom[0x13..0x13 + int1.len()].copy_from_slice(&int1);
++    rom[0x30..0x35].copy_from_slice(&[0x75, 0xA8, 0x84, 0x80, 0xFE]);
++    rom
++}
++
++fn run(mcu: &mut Mcs51, io: &mut Dec0Io, steps: usize) {
++    for _ in 0..steps {
++        mcu.set_int1(io.int1);
++        mcu.step(io);
++    }
++}
++
++/// Commande envoyée comme le fait l'écriture 0x30C016 (P2 bit 3 = 1), puis 50 étapes au plus.
++fn exchange(command: u16) -> (Mcs51, Dec0Io) {
++    let mut mcu = Mcs51::new(program());
++    let mut io = Dec0Io::new();
++    run(&mut mcu, &mut io, 10);
++    io.command = command;
++    io.int1 = true;
++    for _ in 0..50 {
++        run(&mut mcu, &mut io, 1);
++        if io.ret != 0 && (0x33..=0x34).contains(&mcu.state.pc) {
++            break;
++        }
++    }
++    (mcu, io)
++}
++
++#[test]
++fn idle_without_command() {
++    let mut mcu = Mcs51::new(program());
++    let mut io = Dec0Io::new();
++    run(&mut mcu, &mut io, 10);
++    assert_eq!(io.ret, 0);
++    assert!(
++        (0x33..=0x34).contains(&mcu.state.pc),
++        "pc {:04x}",
++        mcu.state.pc
++    );
++}
++
++#[test]
++fn command_and_reply() {
++    let (mcu, io) = exchange(0x1234);
++    assert_eq!(io.ret, 0xED00);
++    assert!(!io.int1);
++    assert!(!io.irq5);
++    assert_eq!(io.ports[2], 0xEF);
++    assert!(
++        (0x33..=0x34).contains(&mcu.state.pc),
++        "pc {:04x}",
++        mcu.state.pc
++    );
++    let (_, io) = exchange(0x00FF);
++    assert_eq!(io.ret, 0xFF00);
++}
++
++#[test]
++fn wiring_alone() {
++    let mut io = Dec0Io::new();
++    io.port_out(2, 0xFB);
++    assert!(io.irq5);
++    let mut io = Dec0Io::new();
++    io.ports[0] = 0x5A;
++    io.ports[2] = 0xBF;
++    io.port_out(2, 0xFF);
++    assert_eq!(io.ret & 0xFF, 0x5A);
++}
++
++#[test]
++fn save_state() {
++    let mut a = Mcs51::new(program());
++    let mut io_a = Dec0Io::new();
++    run(&mut a, &mut io_a, 5);
++    let bytes = bincode::serialize(&a.state).expect("serialize");
++    let mut b = Mcs51::new(program());
++    b.state = bincode::deserialize(&bytes).expect("deserialize");
++    let mut io_b = Dec0Io::new();
++    for _ in 0..20 {
++        a.step(&mut io_a);
++        b.step(&mut io_b);
++        assert_eq!(a.state.pc, b.state.pc);
++    }
++}

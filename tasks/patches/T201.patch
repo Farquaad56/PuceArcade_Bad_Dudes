@@ -1,0 +1,191 @@
+diff --git a/crates/bd-r65c02/src/alu.rs b/crates/bd-r65c02/src/alu.rs
+index 08cca0c..5ef7518 100644
+--- a/crates/bd-r65c02/src/alu.rs
++++ b/crates/bd-r65c02/src/alu.rs
+@@ -1,5 +1,5 @@
+-//! Drapeaux et opérations arithmétiques (T201 complète).
+-use crate::regs::{R65c02, P_N, P_Z};
++//! Drapeaux et opérations arithmétiques et logiques (MAME m6502.cpp / w65c02.cpp, BSD-3-Clause).
++use crate::regs::{R65c02, P_C, P_D, P_N, P_V, P_Z};
+ 
+ pub(crate) fn set_nz(c: &mut R65c02, v: u8) {
+     c.p &= !(P_N | P_Z);
+@@ -8,3 +8,94 @@ pub(crate) fn set_nz(c: &mut R65c02, v: u8) {
+         c.p |= P_Z;
+     }
+ }
++
++/// ADC ; rend 1 en mode décimal (cycle de plus), sinon 0.
++pub(crate) fn adc(c: &mut R65c02, m: u8) -> u32 {
++    let carry = u16::from(c.p & P_C);
++    let a = c.a;
++    c.p &= !(P_V | P_C);
++    if c.p & P_D == 0 {
++        let sum = u16::from(a) + u16::from(m) + carry;
++        let r = sum as u8;
++        if !(a ^ m) & (a ^ r) & 0x80 != 0 {
++            c.p |= P_V;
++        }
++        if sum > 0xFF {
++            c.p |= P_C;
++        }
++        c.a = r;
++        set_nz(c, r);
++        return 0;
++    }
++    let mut al = (a & 15) + (m & 15) + carry as u8;
++    if al > 9 {
++        al += 6;
++    }
++    let mut ah = (a >> 4) + (m >> 4) + u8::from(al > 15);
++    if !(a ^ m) & (a ^ (ah << 4)) & 0x80 != 0 {
++        c.p |= P_V;
++    }
++    if ah > 9 {
++        ah += 6;
++    }
++    if ah > 15 {
++        c.p |= P_C;
++    }
++    c.a = (ah << 4) | (al & 15);
++    set_nz(c, c.a);
++    1
++}
++
++/// SBC ; rend 1 en mode décimal (cycle de plus), sinon 0.
++pub(crate) fn sbc(c: &mut R65c02, m: u8) -> u32 {
++    if c.p & P_D == 0 {
++        adc(c, m ^ 0xFF);
++        return 0;
++    }
++    let borrow = u8::from(c.p & P_C == 0);
++    let a = c.a;
++    c.p &= !(P_V | P_C);
++    let diff = u16::from(a)
++        .wrapping_sub(u16::from(m))
++        .wrapping_sub(u16::from(borrow));
++    let al = (a & 15).wrapping_sub(m & 15).wrapping_sub(borrow);
++    let ah = (a >> 4)
++        .wrapping_sub(m >> 4)
++        .wrapping_sub(u8::from((al as i8) < 0));
++    if (a ^ m) & (a ^ diff as u8) & 0x80 != 0 {
++        c.p |= P_V;
++    }
++    if diff & 0xFF00 == 0 {
++        c.p |= P_C;
++    }
++    let mut r = (ah << 4) | (al & 15);
++    if (al as i8) < 0 {
++        r = r.wrapping_sub(6);
++    }
++    if (ah as i8) < 0 {
++        r = r.wrapping_sub(0x60);
++    }
++    c.a = r;
++    set_nz(c, r);
++    1
++}
++
++/// CMP/CPX/CPY : C = reg >= m, N et Z de reg - m.
++pub(crate) fn compare(c: &mut R65c02, reg: u8, m: u8) {
++    c.p &= !P_C;
++    if reg >= m {
++        c.p |= P_C;
++    }
++    set_nz(c, reg.wrapping_sub(m));
++}
++
++/// BIT (imm : seulement Z).
++pub(crate) fn bit(c: &mut R65c02, m: u8, imm: bool) {
++    c.p &= !P_Z;
++    if c.a & m == 0 {
++        c.p |= P_Z;
++    }
++    if !imm {
++        c.p = (c.p & !(P_N | P_V)) | (m & (P_N | P_V));
++    }
++}
+diff --git a/crates/bd-r65c02/src/exec.rs b/crates/bd-r65c02/src/exec.rs
+index 6894ca3..15c35f1 100644
+--- a/crates/bd-r65c02/src/exec.rs
++++ b/crates/bd-r65c02/src/exec.rs
+@@ -64,10 +64,9 @@ impl R65c02 {
+         }
+         let op = self.fetch8(bus);
+         let base = u32::from(BASE_CYCLES[usize::from(op)]);
+-        if let Some(extra) = crate::ops_load::try_op(self, bus, op) {
+-            return base + extra;
+-        }
+-        base
++        let extra = crate::ops_load::try_op(self, bus, op)
++            .or_else(|| crate::ops_alu::try_op(self, bus, op));
++        base + extra.unwrap_or(0)
+     }
+ }
+ 
+diff --git a/crates/bd-r65c02/src/lib.rs b/crates/bd-r65c02/src/lib.rs
+index d682c0c..5494f11 100644
+--- a/crates/bd-r65c02/src/lib.rs
++++ b/crates/bd-r65c02/src/lib.rs
+@@ -10,6 +10,7 @@ pub mod tables;
+ pub(crate) mod addressing;
+ pub(crate) mod alu;
+ pub mod exec;
++pub(crate) mod ops_alu;
+ pub(crate) mod ops_load;
+ #[cfg(test)]
+ mod testutil;
+diff --git a/crates/bd-r65c02/src/ops_alu.rs b/crates/bd-r65c02/src/ops_alu.rs
+new file mode 100644
+index 0000000..7cc4aae
+--- /dev/null
++++ b/crates/bd-r65c02/src/ops_alu.rs
+@@ -0,0 +1,48 @@
++//! ADC, SBC, AND, ORA, EOR, CMP, CPX, CPY, BIT.
++use crate::addressing::ea;
++use crate::alu::{adc, bit, compare, sbc, set_nz};
++use crate::bus::Bus;
++use crate::regs::R65c02;
++use crate::tables::{Mode, OPS};
++
++pub(crate) fn try_op<B: Bus>(c: &mut R65c02, bus: &mut B, op: u8) -> Option<u32> {
++    let (name, mode) = OPS[usize::from(op)];
++    if !matches!(
++        name,
++        "adc" | "sbc" | "and" | "ora" | "eor" | "cmp" | "cpx" | "cpy" | "bit"
++    ) {
++        return None;
++    }
++    let (a, cross) = ea(c, bus, mode);
++    let m = bus.read(a);
++    let extra = match name {
++        "adc" => adc(c, m),
++        "sbc" => sbc(c, m),
++        "cmp" => {
++            compare(c, c.a, m);
++            0
++        }
++        "cpx" => {
++            compare(c, c.x, m);
++            0
++        }
++        "cpy" => {
++            compare(c, c.y, m);
++            0
++        }
++        "bit" => {
++            bit(c, m, mode == Mode::Imm);
++            0
++        }
++        _ => {
++            c.a = match name {
++                "and" => c.a & m,
++                "ora" => c.a | m,
++                _ => c.a ^ m,
++            };
++            set_nz(c, c.a);
++            0
++        }
++    };
++    Some(cross + extra)
++}

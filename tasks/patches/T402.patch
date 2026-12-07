@@ -1,0 +1,432 @@
+diff --git a/crates/bd-ym2203/src/fm_channel.rs b/crates/bd-ym2203/src/fm_channel.rs
+index 05eed8a..a12dc4c 100644
+--- a/crates/bd-ym2203/src/fm_channel.rs
++++ b/crates/bd-ym2203/src/fm_channel.rs
+@@ -330,7 +330,7 @@ mod tests {
+         ch.output_4op(&mut out, 0, 32767, &ops, &regs);
+         assert_ne!(v0(&regs), 0);
+         assert_eq!(out.data[0], 4 * v0(&regs));
+-        assert_eq!(out.data[1], 4 * v0(&regs));
++        assert_eq!(out.data[1], 0); // OPN : une seule sortie
+     }
+ 
+     #[test]
+@@ -358,23 +358,19 @@ mod tests {
+         set_alg(&mut regs, 7);
+         let mut out = Output::<2> { data: [0; 2] };
+         ch.output_4op(&mut out, 0, 100, &ops, &regs);
+-        assert_eq!(out.data, [100, 100]);
++        assert_eq!(out.data, [100, 0]);
+     }
+ 
+     #[test]
+-    fn output_respects_channel_enables_and_rshift() {
++    fn output_is_mono_and_applies_rshift() {
+         let (mut regs, ops, mut ch) = setup();
+         set_alg(&mut regs, 7);
+         let (mut c, mut m) = (0, 0);
+-        regs.write(0xB4, 0x80, &mut c, &mut m); // gauche seulement
++        regs.write(0xB4, 0x00, &mut c, &mut m); // OPN : pas de registre L/R, sans effet
+         let mut out = Output::<2> { data: [0; 2] };
+         ch.output_4op(&mut out, 1, 32767, &ops, &regs);
+         assert_eq!(out.data[0], (v0(&regs) >> 1) * 4);
+         assert_eq!(out.data[1], 0);
+-        regs.write(0xB4, 0x00, &mut c, &mut m); // tout coupé : feedback mis à jour, pas de sortie
+-        let mut out = Output::<2> { data: [0; 2] };
+-        ch.output_4op(&mut out, 0, 32767, &ops, &regs);
+-        assert_eq!(out.data, [0, 0]);
+     }
+ 
+     #[test]
+diff --git a/crates/bd-ym2203/src/fm_engine.rs b/crates/bd-ym2203/src/fm_engine.rs
+index c413200..45ce2e8 100644
+--- a/crates/bd-ym2203/src/fm_engine.rs
++++ b/crates/bd-ym2203/src/fm_engine.rs
+@@ -465,20 +465,20 @@ mod tests {
+     #[test]
+     fn operators_are_assigned_to_channels() {
+         let e = FmEngine::new();
+-        // canal 0 : opérateurs 0, 6, 3, 9 ; canal 5 : 14, 20, 17, 23
++        // OPN : 3 canaux ; canal 0 : opérateurs 0, 6, 3, 9 ; canal 2 : 2, 8, 5, 11
+         assert_eq!(e.debug_channel(0).debug_operator(0), Some(0));
+         assert_eq!(e.debug_channel(0).debug_operator(1), Some(6));
+         assert_eq!(e.debug_channel(0).debug_operator(2), Some(3));
+         assert_eq!(e.debug_channel(0).debug_operator(3), Some(9));
+-        assert_eq!(e.debug_channel(5).debug_operator(0), Some(14));
+-        assert_eq!(e.debug_channel(5).debug_operator(3), Some(23));
++        assert_eq!(e.debug_channel(2).debug_operator(0), Some(2));
++        assert_eq!(e.debug_channel(2).debug_operator(3), Some(11));
+         assert_eq!(
+-            e.debug_operator(13).choffs(),
+-            OpnRegisters::channel_offset(4)
++            e.debug_operator(10).choffs(),
++            OpnRegisters::channel_offset(1)
+         );
+         assert_eq!(
+-            e.debug_operator(13).opoffs(),
+-            OpnRegisters::operator_offset(13)
++            e.debug_operator(10).opoffs(),
++            OpnRegisters::operator_offset(10)
+         );
+     }
+ 
+@@ -488,8 +488,8 @@ mod tests {
+         e.write(0x24, 0x80, &mut m); // N = 0x80 << 2 | 0 = 512
+         e.write(0x25, 0x00, &mut m);
+         e.write(0x27, 0x05, &mut m); // charge A + active A
+-                                     // période = 1024 - 512 = 512 ; durée = période * 24 opérateurs * prescale 6
+-        assert_eq!(m.timers, vec![(1, -1), (0, 512 * 24 * 6)]);
++                                     // période = 1024 - 512 = 512 ; durée = période * 12 opérateurs * prescale 6
++        assert_eq!(m.timers, vec![(1, -1), (0, 512 * 12 * 6)]);
+     }
+ 
+     #[test]
+@@ -502,7 +502,7 @@ mod tests {
+         assert_eq!(e.status(), 1);
+         assert_eq!(m.irqs, vec![true]);
+         // le timer est réarmé
+-        assert_eq!(m.timers, vec![(0, 512 * 24 * 6)]);
++        assert_eq!(m.timers, vec![(0, 512 * 12 * 6)]);
+         // reset du timer A : statut effacé, IRQ retombe
+         e.write(0x27, 0x15, &mut m);
+         assert_eq!(e.status(), 0);
+@@ -517,7 +517,7 @@ mod tests {
+         }
+         e.write(0x26, 0x00, &mut m); // N = 0 -> période 16 * 256
+         e.write(0x27, 0x0A, &mut m); // charge B + active B
+-        assert_eq!(m.timers[0], (1, (16 * 256 - 5) * 24 * 6));
++        assert_eq!(m.timers[0], (1, (16 * 256 - 5) * 12 * 6));
+     }
+ 
+     #[test]
+@@ -543,14 +543,14 @@ mod tests {
+         let sin = e.regs().waveform()[0] as u32;
+         let v0 = attenuation_to_volume(sin & 0x7fff) as i32;
+         assert_ne!(v0, 0);
+-        assert_eq!(out.data, [4 * v0, 4 * v0]);
++        assert_eq!(out.data, [4 * v0, 0]);
+     }
+ 
+     #[test]
+     fn sample_rate_and_prescale() {
+         let mut e = FmEngine::new();
+         assert_eq!(e.clock_prescale(), 6);
+-        assert_eq!(e.sample_rate(8_000_000), 8_000_000 / (6 * 24));
++        assert_eq!(e.sample_rate(8_000_000), 8_000_000 / (6 * 12));
+         e.set_clock_prescale(3);
+         assert_eq!(e.clock_prescale(), 3);
+     }
+diff --git a/crates/bd-ym2203/src/opn_regs.rs b/crates/bd-ym2203/src/opn_regs.rs
+index 9f523e4..c5fae5b 100644
+--- a/crates/bd-ym2203/src/opn_regs.rs
++++ b/crates/bd-ym2203/src/opn_regs.rs
+@@ -1,9 +1,9 @@
+ // license:BSD-3-Clause
+ // copyright-holders:Aaron Giles
+-//! Registres FM OPN : `opn_registers_base<true>` (OPNA, utilisé par le YM2610) de ymfm.
+-//! Sources : ref/ymfm/src/ymfm_fm.h l.63-160, ymfm_opn.h l.48-330, ymfm_opn.cpp l.42-440.
++//! Registres FM OPN : `opn_registers_base<false>` (OPN, YM2203) de ymfm, adapté de la copie OPNA du NeoGeo.
++//! Sources : ref/ymfm/src/ymfm_fm.h l.63-160, ymfm_opn.h l.48-330, ymfm_opn.cpp l.42-440 (branches `IsOpnA` fausses).
+ //!
+-//! PORT-NOTE : un seul type concret (IsOpnA = true). `log_keyon` et `save_restore` ne sont pas portés
++//! PORT-NOTE : un seul type concret (IsOpnA = false). `log_keyon` et `save_restore` ne sont pas portés
+ //! (les savestates sont gérés par T604). `opdata_cache::waveform` (pointeur vers la table de sinus) est
+ //! remplacé par l'accesseur `OpnRegisters::waveform()`.
+ 
+@@ -49,13 +49,10 @@ const fn operator_list(o1: u8, o2: u8, o3: u8, o4: u8) -> u32 {
+ }
+ 
+ /// Opérateurs de chaque canal (ordre : carrier 1, carrier 2, modulator 1, modulator 2).
+-const FIXED_MAP: [u32; 6] = [
++const FIXED_MAP: [u32; 3] = [
+     operator_list(0, 6, 3, 9),
+     operator_list(1, 7, 4, 10),
+     operator_list(2, 8, 5, 11),
+-    operator_list(12, 18, 15, 21),
+-    operator_list(13, 19, 16, 22),
+-    operator_list(14, 20, 17, 23),
+ ];
+ 
+ /// KSR appliqué au taux brut : ignoré si le taux brut est 0, plafonné à 63.
+@@ -67,7 +64,7 @@ fn effective_rate(rawrate: u32, ksr: u32) -> u8 {
+     }
+ }
+ 
+-/// Registres OPNA.
++/// Registres OPN (YM2203).
+ #[derive(Clone, Debug)]
+ #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+ pub struct OpnRegisters {
+@@ -87,12 +84,12 @@ impl Default for OpnRegisters {
+ 
+ impl OpnRegisters {
+     // constantes
+-    pub const OUTPUTS: u32 = 2;
+-    pub const CHANNELS: u32 = 6;
++    pub const OUTPUTS: u32 = 1;
++    pub const CHANNELS: u32 = 3;
+     pub const ALL_CHANNELS: u32 = (1 << Self::CHANNELS) - 1;
+     pub const OPERATORS: u32 = Self::CHANNELS * 4;
+     pub const WAVEFORMS: u32 = 1;
+-    pub const REGISTERS: usize = 0x200;
++    pub const REGISTERS: usize = 0x100;
+     pub const REG_MODE: u32 = 0x27;
+     pub const DEFAULT_PRESCALE: u32 = 6;
+     pub const EG_CLOCK_DIVIDER: u32 = 3;
+@@ -124,11 +121,8 @@ impl OpnRegisters {
+ 
+     /// Retour à l'état initial.
+     pub fn reset(&mut self) {
++        // OPN : pas de registres de sortie à préremplir
+         self.regdata.fill(0);
+-        // sortie activée sur les deux canaux par défaut
+-        for i in [0xb4, 0xb5, 0xb6, 0x1b4, 0x1b5, 0x1b6] {
+-            self.regdata[i] = 0xc0;
+-        }
+     }
+ 
+     /// Table de sinus (WAVEFORMS = 1).
+@@ -138,16 +132,16 @@ impl OpnRegisters {
+ 
+     /// Numéro de canal -> décalage de registre.
+     pub const fn channel_offset(chnum: u32) -> u32 {
+-        (chnum % 3) + 0x100 * (chnum / 3)
++        chnum
+     }
+ 
+     /// Numéro d'opérateur -> décalage de registre.
+     pub const fn operator_offset(opnum: u32) -> u32 {
+-        (opnum % 12) + ((opnum % 12) / 3) + 0x100 * (opnum / 12)
++        opnum + opnum / 3
+     }
+ 
+     /// Opérateurs de chaque canal (fixe pour OPN).
+-    pub fn operator_map(&self) -> [u32; 6] {
++    pub fn operator_map(&self) -> [u32; 3] {
+         FIXED_MAP
+     }
+ 
+@@ -191,7 +185,6 @@ impl OpnRegisters {
+             if *channel == 3 {
+                 return false;
+             }
+-            *channel += bitfield(data as u32, 2, 1) * 3;
+             *opmask = bitfield(data as u32, 4, 4);
+             return true;
+         }
+@@ -200,10 +193,10 @@ impl OpnRegisters {
+ 
+     /// Cadence le LFO (pas de bruit sur OPN) ; retourne la valeur PM du LFO.
+     pub fn clock_noise_and_lfo(&mut self) -> i32 {
+-        // LFO désactivé : sortie rapide à 0 ; la position 0 donne une valeur AM de 0x3f
++        // OPN : pas de LFO ; sortie rapide à 0 avec une valeur AM de 0
+         if self.lfo_enable() == 0 {
+             self.lfo_counter = 0;
+-            self.lfo_am = 0x3f;
++            self.lfo_am = 0x00;
+             return 0;
+         }
+ 
+@@ -375,10 +368,10 @@ impl OpnRegisters {
+         self.byte(0x21, 0, 8, 0)
+     }
+     pub fn lfo_enable(&self) -> u32 {
+-        self.byte(0x22, 3, 1, 0)
++        0
+     }
+     pub fn lfo_rate(&self) -> u32 {
+-        self.byte(0x22, 0, 3, 0)
++        0
+     }
+     pub fn timer_a_value(&self) -> u32 {
+         self.word(0x24, 0, 8, 0x25, 0, 2, 0)
+@@ -424,14 +417,14 @@ impl OpnRegisters {
+     pub fn ch_algorithm(&self, choffs: u32) -> u32 {
+         self.byte(0xb0, 0, 3, choffs)
+     }
+-    pub fn ch_output_any(&self, choffs: u32) -> u32 {
+-        self.byte(0xb4, 6, 2, choffs)
++    pub fn ch_output_any(&self, _choffs: u32) -> u32 {
++        1
+     }
+-    pub fn ch_output_0(&self, choffs: u32) -> u32 {
+-        self.byte(0xb4, 7, 1, choffs)
++    pub fn ch_output_0(&self, _choffs: u32) -> u32 {
++        1
+     }
+-    pub fn ch_output_1(&self, choffs: u32) -> u32 {
+-        self.byte(0xb4, 6, 1, choffs)
++    pub fn ch_output_1(&self, _choffs: u32) -> u32 {
++        0
+     }
+     pub fn ch_output_2(&self, _choffs: u32) -> u32 {
+         0
+@@ -439,11 +432,11 @@ impl OpnRegisters {
+     pub fn ch_output_3(&self, _choffs: u32) -> u32 {
+         0
+     }
+-    pub fn ch_lfo_am_sens(&self, choffs: u32) -> u32 {
+-        self.byte(0xb4, 4, 2, choffs)
++    pub fn ch_lfo_am_sens(&self, _choffs: u32) -> u32 {
++        0
+     }
+-    pub fn ch_lfo_pm_sens(&self, choffs: u32) -> u32 {
+-        self.byte(0xb4, 0, 3, choffs)
++    pub fn ch_lfo_pm_sens(&self, _choffs: u32) -> u32 {
++        0
+     }
+ 
+     // ---- registres par opérateur ----
+@@ -465,8 +458,8 @@ impl OpnRegisters {
+     pub fn op_decay_rate(&self, opoffs: u32) -> u32 {
+         self.byte(0x60, 0, 5, opoffs)
+     }
+-    pub fn op_lfo_am_enable(&self, opoffs: u32) -> u32 {
+-        self.byte(0x60, 7, 1, opoffs)
++    pub fn op_lfo_am_enable(&self, _opoffs: u32) -> u32 {
++        0
+     }
+     pub fn op_sustain_rate(&self, opoffs: u32) -> u32 {
+         self.byte(0x70, 0, 5, opoffs)
+@@ -521,18 +514,17 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn reset_clears_and_enables_outputs() {
++    fn reset_clears_everything() {
+         let mut r = OpnRegisters::new();
+         let (mut ch, mut mask) = (0, 0);
+         r.write(0x30, 0x71, &mut ch, &mut mask);
++        r.write(0xB4, 0xC0, &mut ch, &mut mask);
+         r.reset();
+         assert_eq!(r.read(0x30), 0);
+-        for i in [0xb4u16, 0xb5, 0xb6, 0x1b4, 0x1b5, 0x1b6] {
+-            assert_eq!(r.read(i), 0xc0);
+-        }
+-        assert_eq!(r.read(0xb0), 0);
++        assert_eq!(r.read(0xB4), 0);
+         assert_eq!(r.ch_output_0(0), 1);
+-        assert_eq!(r.ch_output_1(0), 1);
++        assert_eq!(r.ch_output_1(0), 0);
++        assert_eq!(r.ch_output_any(0), 1);
+     }
+ 
+     #[test]
+@@ -547,11 +539,11 @@ mod tests {
+     fn key_on_write() {
+         let mut r = regs();
+         let (mut ch, mut mask) = (99, 99);
+-        assert!(r.write(0x28, 0xF1, &mut ch, &mut mask));
+-        assert_eq!((ch, mask), (1, 0xF));
+-        assert!(r.write(0x28, 0x25, &mut ch, &mut mask)); // bit 2 : canal 3 + (5 & 3 = 1) => 4
+-        assert_eq!((ch, mask), (4, 2));
+-        assert!(!r.write(0x28, 0xF3, &mut ch, &mut mask)); // canal 3 invalide
++        assert!(r.write(0x28, 0xF6, &mut ch, &mut mask)); // bit 2 ignoré sur OPN : canal 2
++        assert_eq!((ch, mask), (2, 0xF));
++        assert!(r.write(0x28, 0x21, &mut ch, &mut mask));
++        assert_eq!((ch, mask), (1, 2));
++        assert!(!r.write(0x28, 0x03, &mut ch, &mut mask)); // canal 3 invalide
+     }
+ 
+     #[test]
+@@ -560,16 +552,9 @@ mod tests {
+         let (mut ch, mut mask) = (0, 0);
+         assert!(!r.write(0xA4, 0x22, &mut ch, &mut mask)); // haut : verrou seulement
+         assert_eq!(r.ch_block_freq(0), 0);
+-        assert!(!r.write(0xA0, 0x34, &mut ch, &mut mask)); // bas : applique le verrou
+-        assert_eq!(r.ch_block_freq(0), (0x22 << 8) | 0x34);
++        assert!(!r.write(0xA0, 0x69, &mut ch, &mut mask)); // bas : applique le verrou
++        assert_eq!(r.ch_block_freq(0), 0x2269);
+         assert!(!r.write(0xA7, 0xFF, &mut ch, &mut mask)); // index & 3 == 3 : ignoré
+-                                                           // seconde moitié du jeu de registres (0x1A4/0x1A0) : canal 3
+-        r.write(0x1A4, 0x0B, &mut ch, &mut mask);
+-        r.write(0x1A0, 0x56, &mut ch, &mut mask);
+-        assert_eq!(
+-            r.ch_block_freq(OpnRegisters::channel_offset(3)),
+-            (0x0B << 8) | 0x56
+-        );
+     }
+ 
+     #[test]
+@@ -579,7 +564,7 @@ mod tests {
+         r.write(0x30, 0x71, &mut ch, &mut mask); // detune 7, multiple 1
+         r.write(0x40, 0x2A, &mut ch, &mut mask); // TL 0x2A
+         r.write(0x50, 0x5F, &mut ch, &mut mask); // KSR 1, AR 31
+-        r.write(0x60, 0x0A, &mut ch, &mut mask); // DR 10
++        r.write(0x60, 0x8A, &mut ch, &mut mask); // DR 10 (bit 7 AM ignoré sur OPN)
+         r.write(0x70, 0x03, &mut ch, &mut mask); // SR 3
+         r.write(0x80, 0xFB, &mut ch, &mut mask); // SL 15, RR 11
+         r.write(0xA4, 0x22, &mut ch, &mut mask);
+@@ -590,7 +575,7 @@ mod tests {
+         assert_eq!(c.multiple, 2);
+         assert_eq!(c.total_level, 0x2A << 3);
+         assert_eq!(c.eg_sustain, 31 << 5);
+-        // keycode : bits 13-10 de block_freq = 0x8 -> 0x10 ; bit bas : bit (0xfe80 >> 0x4) = (0xfe80>>4)&1 = 0
++        assert_eq!(r.op_lfo_am_enable(0), 0);
+         let keycode = 0x10;
+         assert_eq!(c.detune, -detune_adjustment(3, keycode));
+         let ksr = keycode >> (1 ^ 3);
+@@ -598,51 +583,33 @@ mod tests {
+         assert_eq!(c.eg_rate[EG_DECAY] as u32, 20 + ksr);
+         assert_eq!(c.eg_rate[EG_SUSTAIN] as u32, 6 + ksr);
+         assert_eq!(c.eg_rate[EG_RELEASE] as u32, 46 + ksr);
+-        // LFO désactivé : phase_step calculé
+-        assert_ne!(c.phase_step, OpdataCache::PHASE_STEP_DYNAMIC);
+         let fnum = (0x234u32 << 1) & 0xfff;
+         let step = ((((fnum << 4) >> 2).wrapping_add(c.detune as u32) & 0x1ffff) * c.multiple) >> 1;
+         assert_eq!(c.phase_step, step);
+     }
+ 
+     #[test]
+-    fn pm_active_makes_phase_step_dynamic() {
++    fn no_lfo_on_opn() {
+         let mut r = regs();
+         let (mut ch, mut mask) = (0, 0);
+-        r.write(0x22, 0x08, &mut ch, &mut mask); // LFO enable
+-        r.write(0xB4, 0xC3, &mut ch, &mut mask); // PM sens 3
++        r.write(0x22, 0x08, &mut ch, &mut mask); // LFO enable : sans effet sur OPN
++        r.write(0xB4, 0xC3, &mut ch, &mut mask); // PM sens 3 : sans effet
++        assert_eq!(r.clock_noise_and_lfo(), 0);
++        assert_eq!(r.lfo_am_offset(0), 0);
+         let mut c = OpdataCache::default();
+         r.cache_operator_data(0, 0, &mut c);
+-        assert_eq!(c.phase_step, OpdataCache::PHASE_STEP_DYNAMIC);
+-    }
+-
+-    #[test]
+-    fn lfo_disabled_gives_am_3f_and_zero_pm() {
+-        let mut r = regs();
+-        assert_eq!(r.clock_noise_and_lfo(), 0);
+-        assert_eq!(r.lfo_am_offset(0), (0x3fu32 << 1) >> ((1 << 3) - 1));
+-    }
+-
+-    #[test]
+-    fn lfo_counts_and_wraps() {
+-        let mut r = regs();
+-        let (mut ch, mut mask) = (0, 0);
+-        r.write(0x22, 0x0F, &mut ch, &mut mask); // enable, rate 7 (max count 6)
+-        let mut pm = Vec::new();
+-        for _ in 0..40000 {
+-            pm.push(r.clock_noise_and_lfo());
+-        }
+-        assert!(pm.iter().all(|v| (-7..=7).contains(v)));
+-        assert!(pm.iter().any(|&v| v > 0) && pm.iter().any(|&v| v < 0));
++        assert_ne!(c.phase_step, OpdataCache::PHASE_STEP_DYNAMIC);
+     }
+ 
+     #[test]
+     fn operator_maps_and_offsets() {
+         let r = regs();
+         assert_eq!(r.operator_map()[0], operator_list(0, 6, 3, 9));
+-        assert_eq!(r.operator_map()[5], operator_list(14, 20, 17, 23));
+-        assert_eq!(OpnRegisters::channel_offset(4), 1 + 0x100);
+-        assert_eq!(OpnRegisters::operator_offset(13), 1 + 0x100);
+-        assert_eq!(OpnRegisters::operator_offset(11), 11 + 3);
++        assert_eq!(r.operator_map()[2], operator_list(2, 8, 5, 11));
++        assert_eq!(OpnRegisters::channel_offset(2), 2);
++        assert_eq!(OpnRegisters::operator_offset(0), 0);
++        assert_eq!(OpnRegisters::operator_offset(3), 4);
++        assert_eq!(OpnRegisters::operator_offset(4), 5);
++        assert_eq!(OpnRegisters::operator_offset(11), 14);
+     }
+ }
