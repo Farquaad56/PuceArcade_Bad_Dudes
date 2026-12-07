@@ -1,0 +1,90 @@
+diff --git a/crates/bd-core/tests/perf.rs b/crates/bd-core/tests/perf.rs
+new file mode 100644
+index 0000000..22cfd1f
+--- /dev/null
++++ b/crates/bd-core/tests/perf.rs
+@@ -0,0 +1,84 @@
++//! Performance et son (carte T901). `#[ignore]` : il faut `bd.toml` et le romset baddudes.
++//! Lancer en release : `cargo test -p bd-core --release --test perf -- --ignored --nocapture`.
++//! Écrit `metrics/perf.json` (temps moyen par trame) et `out/demo.wav` (30 s de démonstration, f32 mono).
++
++use std::path::{Path, PathBuf};
++use std::time::Instant;
++
++use bd_cart::{load_game, Config};
++use bd_common::clock::AUDIO_HZ;
++use bd_core::Machine;
++
++/// Trames mesurées (environ 52 s de jeu).
++const FRAMES: u64 = 3000;
++/// Durée du WAV de démonstration, en secondes.
++const WAV_SECONDS: usize = 30;
++
++fn root() -> PathBuf {
++    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
++}
++
++/// WAV IEEE float 32 bits, mono.
++fn wav_f32(samples: &[f32], rate: u32) -> Vec<u8> {
++    let data = (samples.len() * 4) as u32;
++    let mut v = Vec::with_capacity(44 + data as usize);
++    v.extend_from_slice(b"RIFF");
++    v.extend_from_slice(&(36 + data).to_le_bytes());
++    v.extend_from_slice(b"WAVEfmt ");
++    v.extend_from_slice(&16u32.to_le_bytes());
++    v.extend_from_slice(&3u16.to_le_bytes());
++    v.extend_from_slice(&1u16.to_le_bytes());
++    v.extend_from_slice(&rate.to_le_bytes());
++    v.extend_from_slice(&(rate * 4).to_le_bytes());
++    v.extend_from_slice(&4u16.to_le_bytes());
++    v.extend_from_slice(&32u16.to_le_bytes());
++    v.extend_from_slice(b"data");
++    v.extend_from_slice(&data.to_le_bytes());
++    for s in samples {
++        v.extend_from_slice(&s.to_le_bytes());
++    }
++    v
++}
++
++#[test]
++fn wav_header() {
++    let w = wav_f32(&[0.5, -0.5], 41_667);
++    assert_eq!(w.len(), 44 + 8);
++    assert_eq!(&w[0..4], b"RIFF");
++    assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()), 36 + 8);
++    assert_eq!(u16::from_le_bytes(w[20..22].try_into().unwrap()), 3);
++    assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 41_667);
++    assert_eq!(f32::from_le_bytes(w[44..48].try_into().unwrap()), 0.5);
++}
++
++#[test]
++#[ignore]
++fn perf_and_demo_wav() {
++    let cfg = Config::load(&root().join("bd.toml")).expect("bd.toml à la racine du dépôt");
++    let mut m = Machine::new(load_game(&cfg, "baddudes").expect("romset baddudes"));
++    let rate = AUDIO_HZ.round() as u32;
++    let mut audio = Vec::new();
++    let t0 = Instant::now();
++    for _ in 0..FRAMES {
++        m.run_frame();
++        m.take_audio(&mut audio);
++    }
++    let ms = t0.elapsed().as_secs_f64() * 1000.0 / FRAMES as f64;
++    println!("perf : {ms:.3} ms par trame sur {FRAMES} trames");
++    std::fs::create_dir_all(root().join("metrics")).unwrap();
++    std::fs::write(
++        root().join("metrics/perf.json"),
++        format!("{{\"ms_per_frame\": {ms:.3}, \"frames\": {FRAMES}}}"),
++    )
++    .unwrap();
++
++    let n = (rate as usize * WAV_SECONDS).min(audio.len());
++    let wav = &audio[audio.len() - n..];
++    let nonzero = wav.iter().filter(|&&s| s != 0.0).count();
++    let pct = nonzero as f64 * 100.0 / n as f64;
++    println!("wav : {n} échantillons à {rate} Hz, {pct:.1} % non nuls");
++    std::fs::create_dir_all(root().join("out")).unwrap();
++    std::fs::write(root().join("out/demo.wav"), wav_f32(wav, rate)).unwrap();
++    assert_eq!(n, rate as usize * WAV_SECONDS, "30 s d'audio");
++    assert!(pct >= 10.0, "son trop silencieux : {pct:.1} %");
++}

@@ -1,5 +1,5 @@
 diff --git a/crates/bd-gui/src/board.rs b/crates/bd-gui/src/board.rs
-index 181e6a2..d025eda 100644
+index 757e8aa..01cf825 100644
 --- a/crates/bd-gui/src/board.rs
 +++ b/crates/bd-gui/src/board.rs
 @@ -126,6 +126,21 @@ pub(crate) mod tests {

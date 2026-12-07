@@ -1,0 +1,66 @@
+diff --git a/crates/bd-core/tests/golden.rs b/crates/bd-core/tests/golden.rs
+index 9e5314c..00fa77e 100644
+--- a/crates/bd-core/tests/golden.rs
++++ b/crates/bd-core/tests/golden.rs
+@@ -29,8 +29,12 @@ fn captures(dir: &Path) -> Vec<(u64, PathBuf)> {
+     v
+ }
+ 
+-/// (dossier de captures, set, DIP) des séries comparées. Les séries drgninja et écran retourné arrivent avec la carte T902.
+-const SERIES: [(&str, &str, u16); 1] = [("baddudes", "baddudes", 0xFFFF)];
++/// (dossier de captures, set, DIP) : la série `baddudes_flip` a l'écran retourné (SW1:7 = 0, « Flip Screen=On » dans MAME).
++const SERIES: [(&str, &str, u16); 3] = [
++    ("baddudes", "baddudes", 0xFFFF),
++    ("drgninja", "drgninja", 0xFFFF),
++    ("baddudes_flip", "baddudes", 0xFFBF),
++];
+ 
+ /// Compare une série ; renvoie (identiques, différentes).
+ fn series(cfg: &Config, dir: &str, set: &str, dsw: u16, out: &Path) -> (u32, u32) {
+diff --git a/tools/mame_golden.ps1 b/tools/mame_golden.ps1
+index 7a473e1..f60b054 100644
+--- a/tools/mame_golden.ps1
++++ b/tools/mame_golden.ps1
+@@ -6,6 +6,7 @@ param(
+   [Parameter(Mandatory=$true)][string]$Out,
+   [string]$Mame = "X:\Mame_0287\mame.exe",
+   [string]$RomPath = "",   # par défaut : paths.roms_dir de bd.toml
++  [string]$Dip = "",       # ex. "Flip Screen=On" : réglage DIP par nom MAME (vide = réglages d'usine)
+   [switch]$Show            # retire -video none si les captures sortent vides
+ )
+ $ErrorActionPreference = "Stop"
+@@ -18,6 +19,7 @@ if ($RomPath -eq "") { throw "Indiquer -RomPath ou renseigner paths.roms_dir dan
+ New-Item -ItemType Directory -Force -Path $Out | Out-Null
+ $outAbs = (Resolve-Path $Out).Path
+ $env:DD_PREFIX = "f"
++$env:DD_DIP = $Dip
+ $lua = (Resolve-Path "tools/mame_snap.lua").Path
+ $ErrorActionPreference = "Continue"
+ # Une exécution MAME par capture, avec une configuration vierge (cfg/nvram) : référence non perturbée.
+diff --git a/tools/mame_snap.lua b/tools/mame_snap.lua
+index ec1d167..1c45a21 100644
+--- a/tools/mame_snap.lua
++++ b/tools/mame_snap.lua
+@@ -5,6 +5,22 @@ for n in string.gmatch(os.getenv("DD_FRAMES") or "120", "%d+") do
+   local v = tonumber(n); frames[v] = true; if v > last then last = v end
+ end
+ local prefix = os.getenv("DD_PREFIX") or "f"
++-- DD_DIP = "Flip Screen=On" (facultatif) : règle un DIP par son nom MAME et le nom du réglage.
++local want = os.getenv("DD_DIP") or ""
++if want ~= "" then
++  local fname, sname = string.match(want, "^(.-)=(.*)$")
++  local done = false
++  for _, port in pairs(manager.machine.ioport.ports) do
++    for name, field in pairs(port.fields) do
++      if name == fname then
++        for v, s in pairs(field.settings) do
++          if s == sname then field.user_value = v; done = true end
++        end
++      end
++    end
++  end
++  if not done then print("DD_DIP introuvable : " .. want); manager.machine:exit() end
++end
+ local count, screen = 0, nil
+ for _, s in pairs(manager.machine.screens) do screen = s; break end
+ -- Souscription dans une globale : sinon le ramasse-miettes Lua la supprime.

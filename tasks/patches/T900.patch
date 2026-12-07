@@ -1,0 +1,120 @@
+diff --git a/crates/bd-core/tests/golden.rs b/crates/bd-core/tests/golden.rs
+index 8289ee6..9e5314c 100644
+--- a/crates/bd-core/tests/golden.rs
++++ b/crates/bd-core/tests/golden.rs
+@@ -1,10 +1,11 @@
+-//! Comparaison avec les captures MAME (carte T707). `#[ignore]` : il faut `bd.toml` et les captures
+-//! `tests-data/golden/baddudes/fNNNNNN.png` (tools/mame_golden.ps1). Écrit `metrics/golden.json` ; une image fausse
++//! Comparaison avec les captures MAME (cartes T707, T900, T902). `#[ignore]` : il faut `bd.toml` et les captures
++//! `tests-data/golden/<série>/fNNNNNN.png` (tools/mame_golden.ps1). Écrit `metrics/golden.json` ; une image fausse
+ //! ne fait pas échouer le test (la métrique suit les progrès, tools/check_metrics.ps1 refuse une baisse).
+ 
+ use std::path::{Path, PathBuf};
+ 
+ use bd_cart::{load_game, Config};
++use bd_common::Dips;
+ use bd_core::Machine;
+ use bd_testkit::golden::{diff_frame, golden_dir, load_png_rgb, write_diff_ppm};
+ 
+@@ -28,44 +29,70 @@ fn captures(dir: &Path) -> Vec<(u64, PathBuf)> {
+     v
+ }
+ 
++/// (dossier de captures, set, DIP) des séries comparées. Les séries drgninja et écran retourné arrivent avec la carte T902.
++const SERIES: [(&str, &str, u16); 1] = [("baddudes", "baddudes", 0xFFFF)];
++
++/// Compare une série ; renvoie (identiques, différentes).
++fn series(cfg: &Config, dir: &str, set: &str, dsw: u16, out: &Path) -> (u32, u32) {
++    let shots = captures(&golden_dir(dir));
++    let (mut pass, mut fail) = (0u32, 0u32);
++    if shots.is_empty() {
++        println!("{dir} : aucune capture dans {}", golden_dir(dir).display());
++        return (0, 0);
++    }
++    let mut game = load_game(cfg, set).expect("romset");
++    game.dips = Dips { dsw };
++    let mut m = Machine::new(game);
++    for (n, path) in &shots {
++        while m.frame_count() < *n {
++            m.run_frame();
++        }
++        let (w, h, px) = load_png_rgb(path).expect("PNG");
++        match diff_frame(m.framebuffer(), &px, w, h) {
++            Ok(d) if d.different == 0 => {
++                pass += 1;
++                println!("{dir}/f{n:06} : identique");
++            }
++            Ok(d) => {
++                fail += 1;
++                println!(
++                    "{dir}/f{n:06} : {} pixels différents ({:.2} %), premier {:?}",
++                    d.different,
++                    d.ratio() * 100.0,
++                    d.first
++                );
++                write_diff_ppm(
++                    m.framebuffer(),
++                    &px,
++                    &out.join(format!("diff_{dir}_{n:06}.ppm")),
++                )
++                .unwrap();
++            }
++            Err(e) => {
++                fail += 1;
++                println!("{dir}/f{n:06} : {e}");
++            }
++        }
++    }
++    println!("{dir} : {pass} identiques sur {}", pass + fail);
++    (pass, fail)
++}
++
+ #[test]
+ #[ignore]
+ fn golden_frames() {
+-    let shots = captures(&golden_dir("baddudes"));
+     let (mut pass, mut fail) = (0u32, 0u32);
+-    if shots.is_empty() {
+-        println!("no capture in {}", golden_dir("baddudes").display());
+-    } else {
++    if SERIES
++        .iter()
++        .any(|s| !captures(&golden_dir(s.0)).is_empty())
++    {
+         let cfg = Config::load(&root().join("bd.toml")).expect("bd.toml à la racine du dépôt");
+-        let mut m = Machine::new(load_game(&cfg, "baddudes").expect("romset baddudes"));
+         let out = root().join("out/golden");
+         std::fs::create_dir_all(&out).unwrap();
+-        for (n, path) in &shots {
+-            while m.frame_count() < *n {
+-                m.run_frame();
+-            }
+-            let (w, h, px) = load_png_rgb(path).expect("PNG");
+-            match diff_frame(m.framebuffer(), &px, w, h) {
+-                Ok(d) if d.different == 0 => {
+-                    pass += 1;
+-                    println!("f{n:06} : identique");
+-                }
+-                Ok(d) => {
+-                    fail += 1;
+-                    println!(
+-                        "f{n:06} : {} pixels différents ({:.2} %), premier {:?}",
+-                        d.different,
+-                        d.ratio() * 100.0,
+-                        d.first
+-                    );
+-                    write_diff_ppm(m.framebuffer(), &px, &out.join(format!("diff_{n:06}.ppm")))
+-                        .unwrap();
+-                }
+-                Err(e) => {
+-                    fail += 1;
+-                    println!("f{n:06} : {e}");
+-                }
+-            }
++        for (dir, set, dsw) in SERIES {
++            let (p, f) = series(&cfg, dir, set, dsw, &out);
++            pass += p;
++            fail += f;
+         }
+     }
+     let json = format!(

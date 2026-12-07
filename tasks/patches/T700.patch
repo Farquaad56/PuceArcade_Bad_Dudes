@@ -15,10 +15,10 @@ index b4fb3ec..d85a672 100644
 +pub use machine::Machine;
 diff --git a/crates/bd-core/src/machine.rs b/crates/bd-core/src/machine.rs
 new file mode 100644
-index 0000000..15a65c3
+index 0000000..8547e47
 --- /dev/null
 +++ b/crates/bd-core/src/machine.rs
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,113 @@
 +//! Machine Bad Dudes : structure, reset, accesseurs (ARCHITECTURE §bd-core).
 +
 +use bd_bus::{Hw, SoundBus, SoundHw};
@@ -80,7 +80,8 @@ index 0000000..15a65c3
 +    }
 +
 +    /// Reset : matériel remis à son état initial (mémoires, DIP et entrées conservés), carte son neuve,
-+    /// CPU réinitialisés, horloges à zéro (le R65C02 compte ses 7 cycles de reset).
++    /// CPU réinitialisés, horloges à zéro (le R65C02 compte ses 7 cycles de reset). Au reset le faisceau est au
++    /// début de la ligne 248 (VBLANK actif, sans IRQ) : la première IRQ 6 arrive 272 lignes plus tard, comme dans MAME.
 +    pub fn reset(&mut self) {
 +        self.hw.reset();
 +        self.snd = SoundHw::new(self.game.oki.clone());
@@ -94,7 +95,8 @@ index 0000000..15a65c3
 +        self.t_main = 0;
 +        self.t_mcu = 0;
 +        self.t_sound = Tick::from(c) * SOUND_CYCLE;
-+        self.next_line = 0;
++        self.hw.vblank = true;
++        self.next_line = 1;
 +        self.frame = 0;
 +        self.audio.clear();
 +        self.fb = Framebuffer::new();

@@ -89,8 +89,8 @@
 ## P9 Finishing
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T900](T900.md) | Accuracy: demo identical to MAME | 150 | 32k |
-| [T901](T901.md) | Performance and sound check | 120 | 28k |
-| [T902](T902.md) | drgninja clone, lives and flipped screen | 100 | 27k |
+| [T900](T900.md) | Accuracy: demo identical to MAME up to frame 3600 | 0 | 12k |
+| [T901](T901.md) | Performance and sound check (perf.json, demo.wav) | 0 | 12k |
+| [T902](T902.md) | drgninja clone and flipped screen identical to MAME | 0 | 12k |
 
 End of each phase: review by Claude (docs/REVIEW.md).

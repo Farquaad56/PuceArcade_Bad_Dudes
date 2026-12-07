@@ -17,7 +17,7 @@ index 00f0f65..be9cc39 100644
  
  pub use machine::Machine;
 diff --git a/crates/bd-core/src/machine.rs b/crates/bd-core/src/machine.rs
-index 15a65c3..6acd26d 100644
+index 8547e47..7cbc844 100644
 --- a/crates/bd-core/src/machine.rs
 +++ b/crates/bd-core/src/machine.rs
 @@ -17,7 +17,6 @@ pub struct Machine {
@@ -36,7 +36,7 @@ index 15a65c3..6acd26d 100644
      pub(crate) layers: u32,
  }
  
-@@ -105,7 +103,4 @@ impl Machine {
+@@ -107,7 +105,4 @@ impl Machine {
      pub fn dips(&self) -> Dips {
          self.hw.dips
      }
@@ -45,28 +45,28 @@ index 15a65c3..6acd26d 100644
 -    pub fn run_frame(&mut self) {}
  }
 diff --git a/crates/bd-core/src/sched.rs b/crates/bd-core/src/sched.rs
-index f631e61..dc7a7cd 100644
+index dc193ce..987fa47 100644
 --- a/crates/bd-core/src/sched.rs
 +++ b/crates/bd-core/src/sched.rs
-@@ -5,7 +5,6 @@ use bd_common::clock::{Tick, LINE, LINES_PER_FRAME, MAIN_CLOCK, MCU_CYCLE, SOUND
- 
- use crate::machine::Machine;
+@@ -14,7 +14,6 @@ use crate::machine::Machine;
+ /// première IRQ 6 à 272 lignes du reset (relevé sur MAME 0.287 : registres du 68000 identiques trame par trame).
+ pub(crate) const RESET_LINE: u64 = 248;
  
 -#[allow(dead_code)] // utilisé par run_frame (carte T702) et les tests
  impl Machine {
      /// Exécute tout ce dont l'instant est < `end` : un événement de ligne est traité dès que les trois horloges
      /// l'ont atteint ; sinon une étape du CPU en retard (égalité : 68000, MCU, son). S'arrête quand la plus petite
-@@ -60,6 +59,9 @@ impl Machine {
-     /// Événement de début de ligne `L = next_line % 272`.
+@@ -73,6 +72,9 @@ impl Machine {
+     /// Événement de début de ligne `L = (next_line + 248) % 272` (au reset le faisceau est à la ligne 248).
      fn line_event(&mut self) {
-         let l = self.next_line % LINES_PER_FRAME;
+         let l = (self.next_line + RESET_LINE) % LINES_PER_FRAME;
 +        if (9..=248).contains(&l) {
 +            self.render_screen_line(l as usize - 1);
 +        }
          if l == 248 {
              self.hw.vblank = true;
              self.hw.main_irq6 = true;
-@@ -70,4 +72,13 @@ impl Machine {
+@@ -83,6 +85,15 @@ impl Machine {
          }
          self.next_line += 1;
      }
@@ -80,9 +80,11 @@ index f631e61..dc7a7cd 100644
 +        }
 +    }
  }
+ 
+ /// Bus du 68000 qui connaît l'instant de chaque cycle de bus : le bit VBLANK de 0x30C002 est celui du début du
 diff --git a/crates/bd-core/src/tests_t702.rs b/crates/bd-core/src/tests_t702.rs
 new file mode 100644
-index 0000000..770e6a6
+index 0000000..0f6971a
 --- /dev/null
 +++ b/crates/bd-core/src/tests_t702.rs
 @@ -0,0 +1,39 @@
@@ -103,7 +105,7 @@ index 0000000..770e6a6
 +    assert_eq!(m.frame_count(), 1);
 +    assert!(m.framebuffer().pixels.iter().all(|&p| p == 0xFF0000));
 +    assert!(
-+        m.t_main >= 248 * LINE && m.t_main < 249 * LINE,
++        m.t_main >= 272 * LINE && m.t_main < 273 * LINE,
 +        "{}",
 +        m.t_main
 +    );
@@ -111,7 +113,7 @@ index 0000000..770e6a6
 +    m.run_frame();
 +    assert!(m.framebuffer().pixels.iter().all(|&p| p == 0));
 +    assert_eq!(m.frame_count(), 2);
-+    assert!(m.t_main >= (272 + 248) * LINE);
++    assert!(m.t_main >= 2 * 272 * LINE);
 +}
 +
 +#[test]

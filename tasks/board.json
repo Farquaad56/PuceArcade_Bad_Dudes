@@ -538,7 +538,7 @@
  },
  {
   "id": "T900",
-  "title": "T900 — Accuracy: demo identical to MAME",
+  "title": "T900 — Accuracy: demo identical to MAME up to frame 3600",
   "phase": "P9 Finishing",
   "deps": [
    "T803"
@@ -549,7 +549,7 @@
  },
  {
   "id": "T901",
-  "title": "T901 — Performance and sound check",
+  "title": "T901 — Performance and sound check (perf.json, demo.wav)",
   "phase": "P9 Finishing",
   "deps": [
    "T900"
@@ -560,7 +560,7 @@
  },
  {
   "id": "T902",
-  "title": "T902 — drgninja clone, lives and flipped screen",
+  "title": "T902 — drgninja clone and flipped screen identical to MAME",
   "phase": "P9 Finishing",
   "deps": [
    "T901"

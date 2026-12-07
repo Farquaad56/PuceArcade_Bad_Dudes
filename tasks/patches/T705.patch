@@ -184,7 +184,7 @@ index 0815793..7740e57 100644
  
  pub use machine::Machine;
 diff --git a/crates/bd-core/src/machine.rs b/crates/bd-core/src/machine.rs
-index 6acd26d..d79f719 100644
+index 7cbc844..8a390b0 100644
 --- a/crates/bd-core/src/machine.rs
 +++ b/crates/bd-core/src/machine.rs
 @@ -27,6 +27,7 @@ pub struct Machine {
@@ -204,19 +204,19 @@ index 6acd26d..d79f719 100644
          };
          m.reset();
 diff --git a/crates/bd-core/src/sched.rs b/crates/bd-core/src/sched.rs
-index b2fa36b..7542e43 100644
+index baa86d9..6d42ed9 100644
 --- a/crates/bd-core/src/sched.rs
 +++ b/crates/bd-core/src/sched.rs
-@@ -33,6 +33,8 @@ impl Machine {
+@@ -42,6 +42,8 @@ impl Machine {
  
      /// Une instruction du 68000 (au moins 4 horloges, même pour un code illégal ou un arrêt).
      pub(crate) fn step_main(&mut self) {
 +        let pc = self.main.state().pc.wrapping_sub(4);
 +        self.trace.record(0, pc);
-         let clocks = self.main.step(&mut MainBus {
-             hw: &mut self.hw,
-             rom: &self.game.maincpu,
-@@ -42,6 +44,7 @@ impl Machine {
+         let clocks = self.main.step(&mut TimedBus {
+             bus: MainBus {
+                 hw: &mut self.hw,
+@@ -55,6 +57,7 @@ impl Machine {
  
      /// Une instruction de la MCU.
      pub(crate) fn step_mcu(&mut self) {
@@ -224,7 +224,7 @@ index b2fa36b..7542e43 100644
          self.mcu.set_int1(self.hw.mcu_int1);
          let cycles = self.mcu.step(&mut McuBus { hw: &mut self.hw });
          self.t_mcu += Tick::from(cycles.max(1)) * MCU_CYCLE;
-@@ -49,6 +52,7 @@ impl Machine {
+@@ -62,6 +65,7 @@ impl Machine {
  
      /// Une instruction du R65C02 son.
      pub(crate) fn step_sound(&mut self) {

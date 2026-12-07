@@ -11,7 +11,7 @@ index be9cc39..da02898 100644
  
  pub use machine::Machine;
 diff --git a/crates/bd-core/src/sched.rs b/crates/bd-core/src/sched.rs
-index dc7a7cd..b2fa36b 100644
+index 987fa47..baa86d9 100644
 --- a/crates/bd-core/src/sched.rs
 +++ b/crates/bd-core/src/sched.rs
 @@ -1,5 +1,6 @@
@@ -19,9 +19,9 @@ index dc7a7cd..b2fa36b 100644
  
 +use bd_bus::advance_audio;
  use bd_bus::{MainBus, McuBus, SoundBus};
- use bd_common::clock::{Tick, LINE, LINES_PER_FRAME, MAIN_CLOCK, MCU_CYCLE, SOUND_CYCLE};
- 
-@@ -48,6 +49,10 @@ impl Machine {
+ use bd_common::clock::{
+     Tick, FIRST_VISIBLE_LINE, LINE, LINES_PER_FRAME, MAIN_CLOCK, MCU_CYCLE, SOUND_CYCLE,
+@@ -61,6 +62,10 @@ impl Machine {
  
      /// Une instruction du R65C02 son.
      pub(crate) fn step_sound(&mut self) {
@@ -32,20 +32,20 @@ index dc7a7cd..b2fa36b 100644
          let cycles = self.sound.step(&mut SoundBus {
              hw: &mut self.hw,
              snd: &mut self.snd,
-@@ -59,6 +64,7 @@ impl Machine {
-     /// Événement de début de ligne `L = next_line % 272`.
+@@ -72,6 +77,7 @@ impl Machine {
+     /// Événement de début de ligne `L = (next_line + 248) % 272` (au reset le faisceau est à la ligne 248).
      fn line_event(&mut self) {
-         let l = self.next_line % LINES_PER_FRAME;
+         let l = (self.next_line + RESET_LINE) % LINES_PER_FRAME;
 +        advance_audio(&mut self.snd, self.next_line * LINE, &mut self.audio);
          if (9..=248).contains(&l) {
              self.render_screen_line(l as usize - 1);
          }
 diff --git a/crates/bd-core/src/tests_t703.rs b/crates/bd-core/src/tests_t703.rs
 new file mode 100644
-index 0000000..5ae8a59
+index 0000000..f6685dc
 --- /dev/null
 +++ b/crates/bd-core/src/tests_t703.rs
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,68 @@
 +//! Tests de la carte T703 : son dans la machine (latch, NMI, IRQ des YM, audio).
 +
 +use crate::testutil::synthetic_game;
@@ -66,13 +66,17 @@ index 0000000..5ae8a59
 +fn silent_audio_cadence() {
 +    let mut m = crate::tests_t701::counters();
 +    let mut out = Vec::new();
++    // première trame : 272 lignes (le reset est au début de la ligne 248)
 +    m.run_frame();
 +    m.take_audio(&mut out);
-+    assert_eq!(out.len(), 661);
++    assert_eq!(out.len(), 725);
 +    assert!(out.iter().all(|&v| v == 0.0));
 +    m.run_frame();
 +    m.take_audio(&mut out);
-+    assert_eq!(out.len(), 661 + 725);
++    assert_eq!(out.len(), 725 + 725);
++    m.run_frame();
++    m.take_audio(&mut out);
++    assert_eq!(out.len(), 725 + 725 + 726);
 +}
 +
 +#[test]

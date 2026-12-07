@@ -17,16 +17,25 @@ index d85a672..00f0f65 100644
  pub use machine::Machine;
 diff --git a/crates/bd-core/src/sched.rs b/crates/bd-core/src/sched.rs
 new file mode 100644
-index 0000000..f631e61
+index 0000000..dc193ce
 --- /dev/null
 +++ b/crates/bd-core/src/sched.rs
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,129 @@
 +//! Ordonnanceur (ARCHITECTURE §Ordonnanceur et §Événement de ligne).
 +
 +use bd_bus::{MainBus, McuBus, SoundBus};
-+use bd_common::clock::{Tick, LINE, LINES_PER_FRAME, MAIN_CLOCK, MCU_CYCLE, SOUND_CYCLE};
++use bd_common::clock::{
++    Tick, FIRST_VISIBLE_LINE, LINE, LINES_PER_FRAME, MAIN_CLOCK, MCU_CYCLE, SOUND_CYCLE,
++    VBLANK_START_LINE,
++};
++use puce_m68k::bus::Bus;
++use puce_m68k::pins::Pins;
 +
 +use crate::machine::Machine;
++
++/// Ligne du faisceau au reset (début de la ligne 248, VBLANK déjà actif) : première trame de 272 lignes,
++/// première IRQ 6 à 272 lignes du reset (relevé sur MAME 0.287 : registres du 68000 identiques trame par trame).
++pub(crate) const RESET_LINE: u64 = 248;
 +
 +#[allow(dead_code)] // utilisé par run_frame (carte T702) et les tests
 +impl Machine {
@@ -56,9 +65,13 @@ index 0000000..f631e61
 +
 +    /// Une instruction du 68000 (au moins 4 horloges, même pour un code illégal ou un arrêt).
 +    pub(crate) fn step_main(&mut self) {
-+        let clocks = self.main.step(&mut MainBus {
-+            hw: &mut self.hw,
-+            rom: &self.game.maincpu,
++        let clocks = self.main.step(&mut TimedBus {
++            bus: MainBus {
++                hw: &mut self.hw,
++                rom: &self.game.maincpu,
++            },
++            now: self.t_main,
++            cycle_start: self.t_main,
 +        });
 +        self.t_main += Tick::from(clocks.max(4)) * MAIN_CLOCK;
 +    }
@@ -80,9 +93,9 @@ index 0000000..f631e61
 +        self.t_sound += Tick::from(cycles.max(1)) * SOUND_CYCLE;
 +    }
 +
-+    /// Événement de début de ligne `L = next_line % 272`.
++    /// Événement de début de ligne `L = (next_line + 248) % 272` (au reset le faisceau est à la ligne 248).
 +    fn line_event(&mut self) {
-+        let l = self.next_line % LINES_PER_FRAME;
++        let l = (self.next_line + RESET_LINE) % LINES_PER_FRAME;
 +        if l == 248 {
 +            self.hw.vblank = true;
 +            self.hw.main_irq6 = true;
@@ -94,12 +107,55 @@ index 0000000..f631e61
 +        self.next_line += 1;
 +    }
 +}
++
++/// Bus du 68000 qui connaît l'instant de chaque cycle de bus : le bit VBLANK de 0x30C002 est celui du début du
++/// cycle de lecture (comme MAME), et non du début de l'instruction. La boucle d'attente du jeu (0x3D0) et son
++/// générateur aléatoire (0xFF8212, incrémenté dans la boucle d'attente) en dépendent au cycle près.
++struct TimedBus<'a> {
++    bus: MainBus<'a>,
++    /// Instant de l'horloge en cours.
++    now: Tick,
++    /// Début du cycle de bus en cours.
++    cycle_start: Tick,
++}
++
++/// VBLANK à l'instant `t` : lignes 248 à 271 et 0 à 7 (au reset le faisceau est au début de la ligne 248).
++pub(crate) fn vblank_at(t: Tick) -> bool {
++    let l = (t / LINE + RESET_LINE) % LINES_PER_FRAME;
++    !(FIRST_VISIBLE_LINE..VBLANK_START_LINE).contains(&l)
++}
++
++impl Bus for TimedBus<'_> {
++    fn read(&mut self, addr: u32, fc: u8, uds: bool, lds: bool) -> u16 {
++        if addr & 0xFF_FFFE == 0x30_C002 {
++            self.bus.hw.vblank = vblank_at(self.cycle_start);
++        }
++        self.bus.read(addr, fc, uds, lds)
++    }
++    fn write(&mut self, addr: u32, fc: u8, uds: bool, lds: bool, data: u16) {
++        self.bus.write(addr, fc, uds, lds, data);
++    }
++    /// Appelé à l'horloge 0 de chaque cycle de bus.
++    fn wait_clocks(&mut self, addr: u32, write: bool) -> u8 {
++        self.cycle_start = self.now;
++        self.bus.wait_clocks(addr, write)
++    }
++    fn ipl(&mut self) -> u8 {
++        self.bus.ipl()
++    }
++    fn int_ack(&mut self, level: u8) -> Option<u8> {
++        self.bus.int_ack(level)
++    }
++    fn on_tick(&mut self, _pins: Pins) {
++        self.now += MAIN_CLOCK;
++    }
++}
 diff --git a/crates/bd-core/src/tests_t701.rs b/crates/bd-core/src/tests_t701.rs
 new file mode 100644
-index 0000000..12490ca
+index 0000000..0f6e116
 --- /dev/null
 +++ b/crates/bd-core/src/tests_t701.rs
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,90 @@
 +//! Tests de la carte T701 : ordonnanceur et événement de ligne.
 +
 +use bd_common::clock::{FRAME, LINE, MAIN_CLOCK};
@@ -144,13 +200,32 @@ index 0000000..12490ca
 +
 +#[test]
 +fn vblank_and_irq6() {
++    // reset : faisceau au début de la ligne 248 (VBLANK, sans IRQ) ; ligne 8 = 32 lignes plus tard
 +    let mut m = counters();
-+    m.run_until(248 * LINE + 1);
++    assert!(m.hw.vblank);
++    m.run_until(32 * LINE + 1);
++    assert!(!m.hw.vblank);
++    assert!(!m.hw.main_irq6);
++    assert_eq!(m.frame_count(), 0);
++    // première VBLANK (ligne 248) à 272 lignes du reset
++    m.run_until(272 * LINE);
++    assert!(!m.hw.vblank);
++    m.run_until(272 * LINE + 1);
 +    assert!(m.hw.vblank);
 +    assert!(m.hw.main_irq6);
 +    assert_eq!(m.frame_count(), 1);
-+    m.run_until(280 * LINE + 1);
++    m.run_until(304 * LINE + 1);
 +    assert!(!m.hw.vblank);
++}
++
++#[test]
++fn vblank_read_at_the_bus_cycle() {
++    use crate::sched::vblank_at;
++    assert!(vblank_at(0));
++    assert!(vblank_at(32 * LINE - 1));
++    assert!(!vblank_at(32 * LINE));
++    assert!(!vblank_at(272 * LINE - 1));
++    assert!(vblank_at(272 * LINE));
 +}
 +
 +#[test]
@@ -167,7 +242,22 @@ index 0000000..12490ca
 +    ];
 +    g.maincpu[0x500..0x500 + isr.len()].copy_from_slice(&isr);
 +    let mut m = Machine::new(g);
-+    m.run_until(FRAME * 3);
++    m.run_until(FRAME * 3 + 2 * LINE);
 +    assert_eq!(m.hw.ram[1], 3);
 +    assert!(!m.hw.main_irq6);
 +}
+diff --git a/docs/spec/00-clock-timing.md b/docs/spec/00-clock-timing.md
+index 2b560ab..e9a7b2b 100644
+--- a/docs/spec/00-clock-timing.md
++++ b/docs/spec/00-clock-timing.md
+@@ -21,6 +21,10 @@ ligne `y - 8` du framebuffer.
+ - VBLANK : actif de la ligne 248 (incluse) à la fin de la trame et sur les lignes 0..8 (MAME : `vblank` vrai hors de 8..248).
+ - IRQ 6 du 68000 : levée au début de la ligne 248 (`set_vblank_int`), tenue jusqu'à l'écriture à 0x30C018 (spec 01).
+ - Rendu : une ligne écran est composée au début de la ligne suivante, à partir de l'état courant (spec 04 §Instant du rendu).
++- Reset : le faisceau est au début de la ligne 248 (VBLANK actif, sans IRQ) ; la première trame dure 272 lignes et la
++  première IRQ 6 arrive 272 lignes après le reset (relevé sur MAME 0.287 : registres du 68000 identiques trame par trame).
++- Lecture de 0x30C002 : le bit VBLANK est celui du début du cycle de bus de la lecture (pas du début de l'instruction).
++  La boucle d'attente du jeu en dépend au cycle près, et avec elle son générateur aléatoire (0xFF8212).
+ 
+ ## Ordre des événements à instant égal
+ Ligne (rendu, VBLANK, IRQ 6) puis échantillons audio (YM2203, YM3812, OKI), puis CPU (68000, puis MCU, puis R65C02).

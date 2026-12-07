@@ -23,7 +23,7 @@ index 59de17c..b639c00 100644
  puce-jamma-gui = { workspace = true }
  
 diff --git a/crates/bd-gui/src/board.rs b/crates/bd-gui/src/board.rs
-index 4fdde04..181e6a2 100644
+index 8f975f8..757e8aa 100644
 --- a/crates/bd-gui/src/board.rs
 +++ b/crates/bd-gui/src/board.rs
 @@ -83,6 +83,10 @@ impl JammaBoard for BdBoard {
