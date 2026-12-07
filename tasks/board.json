@@ -43,7 +43,7 @@
  },
  {
   "id": "T200",
-  "title": "T200 — r65c02: core, reset, decode, addressing, loads and stores",
+  "title": "T200 — r65c02: core skeleton (testutil, reset, step, stack helpers)",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T102"
@@ -53,11 +53,33 @@
   "status": "todo"
  },
  {
+  "id": "T200b",
+  "title": "T200b — r65c02: addressing modes (ea)",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T200"
+  ],
+  "file": "tasks/T200b.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T200c",
+  "title": "T200c — r65c02: loads and stores (LDA/LDX/LDY, STA/STX/STY/STZ) and vectors",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T200b"
+  ],
+  "file": "tasks/T200c.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
   "id": "T201",
   "title": "T201 — r65c02: ALU (binary and decimal ADC/SBC, logic, compares, BIT)",
   "phase": "P2 CPU R65C02",
   "deps": [
-   "T200"
+   "T200c"
   ],
   "file": "tasks/T201.md",
   "assignee": "rust-dev",

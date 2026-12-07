@@ -3,7 +3,7 @@
 # link ajoute les dépendances manquantes.
 param([string]$Root = "H:\__Emulator__\PuceArcade_Bad_Dudes", [string]$Assignee = "rust-dev", [string]$BoardSlug = "baddudes",
       [string]$Model = "Qwen4-35B-A3B", [string]$Provider = "custom:local-(127.0.0.1:8080)",
-      [string]$KeyPrefix = "pucearcade-baddudes", [string]$From = "T000")
+      [string]$KeyPrefix = "pucearcade-baddudes", [string]$From = "T000", [string]$To = "")
 $ErrorActionPreference = "Continue"
 # Windows PowerShell 5.1 n'échappe pas les guillemets des arguments passés à un exécutable. PowerShell 7.3+ le fait.
 function Esc([string]$s) { if ($PSVersionTable.PSVersion.Major -lt 7) { $s -replace '(\\*)"', '$1$1\"' } else { $s } }
@@ -28,5 +28,6 @@ foreach ($t in $cards) {
   & hermes kanban edit $id --title (Esc $t.title) --body (Esc $body) | Out-Null
   foreach ($d in $t.deps) { if ($ids.ContainsKey($d)) { & hermes kanban link $ids[$d] $id 2>&1 | Out-Null } }
   Write-Host "$($t.id) -> $id (mis à jour)"
+  if ($To -and $t.id -eq $To) { break }
 }
 Write-Host "Synchronisation terminée."

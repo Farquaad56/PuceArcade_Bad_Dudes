@@ -16,7 +16,9 @@
 ## P2 CPU R65C02
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
-| [T200](T200.md) | r65c02: core, reset, decode, addressing, loads and stores | 220 | 41k |
+| [T200](T200.md) | r65c02: core skeleton (testutil, reset, step, stack helpers) | 90 | 24k |
+| [T200b](T200b.md) | r65c02: addressing modes (ea) | 80 | 24k |
+| [T200c](T200c.md) | r65c02: loads and stores (LDA/LDX/LDY, STA/STX/STY/STZ) and vectors | 80 | 27k |
 | [T201](T201.md) | r65c02: ALU (binary and decimal ADC/SBC, logic, compares, BIT) | 200 | 37k |
 | [T202](T202.md) | r65c02: read-modify-write, TSB/TRB, RMB/SMB | 160 | 32k |
 | [T203](T203.md) | r65c02: transfers, stack, flags, NOP | 170 | 33k |
