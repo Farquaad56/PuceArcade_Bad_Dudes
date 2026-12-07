@@ -17,14 +17,15 @@
 | Card | Title | Lines of code | Estimated session |
 |---|---|---|---|
 | [T200](T200.md) | r65c02: core skeleton (testutil, reset, step, stack helpers) | 90 | 24k |
-| [T200b](T200b.md) | r65c02: addressing modes (ea) | 80 | 24k |
+| [T200b](T200b.md) | r65c02: addressing modes (ea) | 80 | 25k |
 | [T200c](T200c.md) | r65c02: loads and stores (LDA/LDX/LDY, STA/STX/STY/STZ) and vectors | 80 | 27k |
-| [T201](T201.md) | r65c02: ALU (binary and decimal ADC/SBC, logic, compares, BIT) | 200 | 37k |
-| [T202](T202.md) | r65c02: read-modify-write, TSB/TRB, RMB/SMB | 160 | 32k |
-| [T203](T203.md) | r65c02: transfers, stack, flags, NOP | 170 | 33k |
-| [T204](T204.md) | r65c02: branches, BRA, BBR/BBS, JMP, JSR/RTS | 170 | 33k |
-| [T205](T205.md) | r65c02: interrupts, BRK, RTI, WAI, STP | 150 | 30k |
-| [T206](T206.md) | r65c02: sweep of the 254 opcodes and check programs | 90 | 26k |
+| [T201](T201.md) | r65c02: ALU code (ADC/SBC binary and decimal, AND/ORA/EOR, CMP/CPX/CPY, BIT) | 0 | 19k |
+| [T201b](T201b.md) | r65c02: ALU tests (unit values and v_t201 vectors) | 0 | 16k |
+| [T202](T202.md) | r65c02: read-modify-write (shifts, INC/DEC, TSB/TRB, RMB/SMB) with tests | 0 | 19k |
+| [T203](T203.md) | r65c02: transfers, stack, flags, NOP with tests | 0 | 19k |
+| [T204](T204.md) | r65c02: branches, BBR/BBS, JMP, JSR/RTS with tests | 0 | 22k |
+| [T205](T205.md) | r65c02: interrupts, BRK, RTI, WAI, STP with tests | 0 | 20k |
+| [T206](T206.md) | r65c02: sweep of the 254 opcodes, metric and check programs | 0 | 15k |
 
 ## P3 MCU i8751
 | Card | Title | Lines of code | Estimated session |

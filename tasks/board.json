@@ -76,7 +76,7 @@
  },
  {
   "id": "T201",
-  "title": "T201 — r65c02: ALU (binary and decimal ADC/SBC, logic, compares, BIT)",
+  "title": "T201 — r65c02: ALU code (ADC/SBC binary and decimal, AND/ORA/EOR, CMP/CPX/CPY, BIT)",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T200c"
@@ -86,11 +86,22 @@
   "status": "todo"
  },
  {
-  "id": "T202",
-  "title": "T202 — r65c02: read-modify-write, TSB/TRB, RMB/SMB",
+  "id": "T201b",
+  "title": "T201b — r65c02: ALU tests (unit values and v_t201 vectors)",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T201"
+  ],
+  "file": "tasks/T201b.md",
+  "assignee": "rust-dev",
+  "status": "todo"
+ },
+ {
+  "id": "T202",
+  "title": "T202 — r65c02: read-modify-write (shifts, INC/DEC, TSB/TRB, RMB/SMB) with tests",
+  "phase": "P2 CPU R65C02",
+  "deps": [
+   "T201b"
   ],
   "file": "tasks/T202.md",
   "assignee": "rust-dev",
@@ -98,7 +109,7 @@
  },
  {
   "id": "T203",
-  "title": "T203 — r65c02: transfers, stack, flags, NOP",
+  "title": "T203 — r65c02: transfers, stack, flags, NOP with tests",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T202"
@@ -109,7 +120,7 @@
  },
  {
   "id": "T204",
-  "title": "T204 — r65c02: branches, BRA, BBR/BBS, JMP, JSR/RTS",
+  "title": "T204 — r65c02: branches, BBR/BBS, JMP, JSR/RTS with tests",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T203"
@@ -120,7 +131,7 @@
  },
  {
   "id": "T205",
-  "title": "T205 — r65c02: interrupts, BRK, RTI, WAI, STP",
+  "title": "T205 — r65c02: interrupts, BRK, RTI, WAI, STP with tests",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T204"
@@ -131,7 +142,7 @@
  },
  {
   "id": "T206",
-  "title": "T206 — r65c02: sweep of the 254 opcodes and check programs",
+  "title": "T206 — r65c02: sweep of the 254 opcodes, metric and check programs",
   "phase": "P2 CPU R65C02",
   "deps": [
    "T205"

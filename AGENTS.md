@@ -5,6 +5,17 @@ Working folder: `H:\__Emulator__\PuceArcade_Bad_Dudes` (never another one).
 Note: `docs/` (specs, architecture) and the comments of copied code are written in French. Identifiers, values,
 formulas and section names (`§...`) are what matter; card references to `§Name` use the French heading as written in the doc.
 
+## APPLY cards (header `**Mode**: APPLY`): the default from now on
+Claude already wrote AND tested the code. Your job is mechanical:
+1. Do the steps in order. A "write" step: replace the whole file with the given text, character for character.
+   An "edit" step: find the given text (exactly once) and replace it. Never reformat, rename, "fix" or add anything.
+2. Run the check commands and compare with the expected results written in the card.
+3. Add the given line to docs/STATE.md, `git add` the listed files, commit with the given message.
+4. Call `kanban_complete` yourself with the given summary.
+If anything differs (text not found, build error, failed test, gate failure): do NOT try to fix it. Run `git status`,
+then call `kanban_block` with the step number and the last 40 lines of output. Claude fixes the card.
+Never write report files (`*_REPORT.md`, `*_STATUS.txt`...) and never create files the card does not list.
+
 ## Principle: Claude has thought it through, you apply it
 Architecture, algorithms, constants, interfaces, test values and acceptance commands are in the cards,
 `docs/ARCHITECTURE.md` and `docs/spec/`. You design nothing.

@@ -19,6 +19,10 @@ for card in cards:
         errors.append(f"{cid} : missing session budget or above 60k")
     else:
         sessions.append(int(m.group(1)))
+    if "**Mode**: APPLY" in text:
+        files = text.split("## Files to create / modify", 1)[1].split("\n## ", 1)[0]
+        created += [l[2:] for l in files.splitlines() if l.startswith("- ")]
+        continue
     m = re.search(r"code ≈ (\d+) lines", text)
     if not m or int(m.group(1)) > 250:
         errors.append(f"{cid} : more than 250 lines of code")
