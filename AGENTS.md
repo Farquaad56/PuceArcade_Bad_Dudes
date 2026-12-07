@@ -11,7 +11,9 @@ Architecture, algorithmes, constantes, interfaces, valeurs de test et commandes 
 2. Première sous-tâche sans commit `Txxx.n` (`git log --oneline -20`). Test d'abord (il doit échouer), puis code.
 3. Test ciblé, puis `powershell scripts/gate.ps1`.
 4. Commit `Txxx.n: message` (le commit vaut coche : ne pas éditer la carte).
-5. Fin de carte : STATE.md (fait / piège / suite, 5 lignes au plus), puis rendre la main à Hermes (il suit l'état des cartes).
+5. Fin de carte : STATE.md (fait / piège / suite, 5 lignes au plus), puis appeler TOI-MÊME l'outil Hermes `kanban_complete` (résumé :
+   fait, tests, fichiers). Jamais `delegate_task` (un sous-agent ne peut pas fermer la carte), jamais de fichier de compte rendu
+   (`txxx_completion.json`...). Bloqué : `kanban_block` avec la raison (et l'entrée de docs/QUESTIONS.md).
    Ne JAMAIS modifier `tasks/` (board.json, INDEX.md, cartes) : c'est l'outil de Claude.
 6. Ne créer ou modifier QUE les fichiers de la section « Fichiers à créer / modifier ». Aucun fichier de brouillon dans le dépôt
    (sorties de commandes : `out/`, ignoré par git).
