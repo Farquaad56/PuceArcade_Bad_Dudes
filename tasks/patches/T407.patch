@@ -325,10 +325,10 @@ index a9540fe..db2ff20 100644
 +pub use clocked::ClockedYm3812;
 diff --git a/crates/bd-ym3812/tests/golden.rs b/crates/bd-ym3812/tests/golden.rs
 new file mode 100644
-index 0000000..dac8a48
+index 0000000..33e5b4b
 --- /dev/null
 +++ b/crates/bd-ym3812/tests/golden.rs
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,170 @@
 +//! Compare la sortie du YM3812 aux vecteurs générés par le vrai ymfm (tests-data/ym3812/*.bin,
 +//! pilote tools/ymfm_golden.cpp, mêmes scénarios). Les fichiers ne sont pas optionnels.
 +
@@ -385,8 +385,9 @@ index 0000000..dac8a48
 +    let bytes = std::fs::read(data_path(&format!("{name}.bin")))
 +        .unwrap_or_else(|e| panic!("{name}.bin illisible : {e}"));
 +    assert_eq!(bytes.len(), 2000, "{name}.bin : taille inattendue");
-+    bytes
-+        .chunks_exact(2)
++    let (chunks, _) = bytes.as_chunks::<2>();
++    chunks
++        .iter()
 +        .map(|c| i16::from_le_bytes([c[0], c[1]]))
 +        .collect()
 +}

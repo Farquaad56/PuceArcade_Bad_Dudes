@@ -304,10 +304,10 @@ index 1d4fbd6..a31e901 100644
 +pub use clocked::ClockedYm2203;
 diff --git a/crates/bd-ym2203/tests/golden.rs b/crates/bd-ym2203/tests/golden.rs
 new file mode 100644
-index 0000000..6541241
+index 0000000..e7f9c5e
 --- /dev/null
 +++ b/crates/bd-ym2203/tests/golden.rs
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,166 @@
 +//! Compare la sortie du YM2203 aux vecteurs générés par le vrai ymfm (tests-data/ym2203/*.bin,
 +//! pilote tools/ymfm_golden.cpp, mêmes scénarios). Les fichiers ne sont pas optionnels.
 +
@@ -365,8 +365,9 @@ index 0000000..6541241
 +    let bytes = std::fs::read(data_path(&format!("{name}.bin")))
 +        .unwrap_or_else(|e| panic!("{name}.bin illisible : {e}"));
 +    assert_eq!(bytes.len(), 8000, "{name}.bin : taille inattendue");
-+    bytes
-+        .chunks_exact(8)
++    let (chunks, _) = bytes.as_chunks::<8>();
++    chunks
++        .iter()
 +        .map(|c| {
 +            [
 +                i16::from_le_bytes([c[0], c[1]]),
